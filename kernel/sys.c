@@ -1272,6 +1272,8 @@ DECLARE_RWSEM(uts_sem);
  * Instead we map 3.x to 2.6.40+x, so e.g. 3.0 would be 2.6.40
  * And we map 4.x to 2.6.60+x, so 4.0 would be 2.6.60.
  */
+void ur_uname_fixup(char *release);
+
 static int override_release(char __user *release, size_t len)
 {
 	int ret = 0;
@@ -1305,6 +1307,7 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	down_read(&uts_sem);
 	memcpy(&tmp, utsname(), sizeof(tmp));
 	up_read(&uts_sem);
+	ur_uname_fixup(tmp.release);
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 
