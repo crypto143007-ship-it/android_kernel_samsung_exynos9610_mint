@@ -131,9 +131,9 @@ SET_ANDROIDVERSION() {
 }
 SET_LOCALVERSION() {
     case "$BUILD_KERNEL_BRANCH" in
-    mainline) export LOCALVERSION=" - Ultimate Kernel A50 $(date +%Y%m%d)" ;;
-    user)     export LOCALVERSION=" - Ultimate Kernel A50 $(date +%Y%m%d)" ;;
-    *)        export LOCALVERSION=" - Ultimate Kernel A50 $(date +%Y%m%d)"
+    mainline) export LOCALVERSION=" - Ultimate Kernel A50 ${UR_TAG:+$UR_TAG }$(date +%Y%m%d)" ;;
+    user)     export LOCALVERSION=" - Ultimate Kernel A50 ${UR_TAG:+$UR_TAG }$(date +%Y%m%d)" ;;
+    *)        export LOCALVERSION=" - Ultimate Kernel A50 ${UR_TAG:+$UR_TAG }$(date +%Y%m%d)"
     esac
 }
 SET_ZIPNAME() {
