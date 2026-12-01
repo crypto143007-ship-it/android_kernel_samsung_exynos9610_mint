@@ -353,7 +353,99 @@ int bpf_get_file_flag(int flags)
 		   offsetof(union bpf_attr, CMD##_LAST_FIELD) - \
 		   sizeof(attr->CMD##_LAST_FIELD)) != NULL
 
-#define BPF_MAP_CREATE_LAST_FIELD map_ifindex
+/*
+ * Minimal BTF (BPF Type Format) support.
+ *
+ * Android's BPF loader on 4.19+ loads the BTF type info that comes with each
+ * object and passes its fd when creating maps and programs. On this kernel
+ * BTF is metadata only: nothing (no map type, helper or verifier rule here)
+ * depends on it, so the blob is header-checked and kept, and the BTF fields
+ * on map/prog creation are accepted and otherwise ignored.
+ */
+#define BTF_MAGIC	0xeB9F
+#define BTF_MAX_SIZE	(16 * 1024 * 1024)
+
+struct ur_btf {
+	void *data;
+	u32 size;
+};
+
+static int ur_btf_release(struct inode *inode, struct file *filp)
+{
+	struct ur_btf *btf = filp->private_data;
+
+	kvfree(btf->data);
+	kfree(btf);
+	return 0;
+}
+
+static const struct file_operations ur_btf_fops = {
+	.release	= ur_btf_release,
+};
+
+static int ur_btf_check_fd(u32 fd)
+{
+	struct fd f = fdget(fd);
+	int err = 0;
+
+	if (!f.file)
+		return -EBADF;
+	if (f.file->f_op != &ur_btf_fops)
+		err = -EINVAL;
+	fdput(f);
+	return err;
+}
+
+#define BPF_BTF_LOAD_LAST_FIELD btf_log_level
+
+static int bpf_btf_load(const union bpf_attr *attr)
+{
+	struct {
+		__u16 magic;
+		__u8 version;
+		__u8 flags;
+		__u32 hdr_len;
+	} hdr;
+	struct ur_btf *btf;
+	void __user *ubtf = u64_to_user_ptr(attr->btf);
+	int fd;
+
+	if (CHECK_ATTR(BPF_BTF_LOAD))
+		return -EINVAL;
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (attr->btf_size < sizeof(hdr) || attr->btf_size > BTF_MAX_SIZE)
+		return -E2BIG;
+	if (copy_from_user(&hdr, ubtf, sizeof(hdr)))
+		return -EFAULT;
+	if (hdr.magic != BTF_MAGIC || hdr.version != 1 ||
+	    hdr.hdr_len < sizeof(hdr) || hdr.hdr_len > attr->btf_size)
+		return -EINVAL;
+
+	btf = kzalloc(sizeof(*btf), GFP_USER);
+	if (!btf)
+		return -ENOMEM;
+	btf->size = attr->btf_size;
+	btf->data = kvmalloc(btf->size, GFP_USER | __GFP_NOWARN);
+	if (!btf->data) {
+		kfree(btf);
+		return -ENOMEM;
+	}
+	if (copy_from_user(btf->data, ubtf, btf->size)) {
+		kvfree(btf->data);
+		kfree(btf);
+		return -EFAULT;
+	}
+
+	fd = anon_inode_getfd("btf", &ur_btf_fops, btf, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		kvfree(btf->data);
+		kfree(btf);
+	}
+	return fd;
+}
+
+#define BPF_MAP_CREATE_LAST_FIELD map_extra
 /* called via syscall */
 static int map_create(union bpf_attr *attr)
 {
@@ -367,8 +459,14 @@ static int map_create(union bpf_attr *attr)
 		return -EINVAL;
 
 	/* no device offload on this kernel; map_name is accepted and ignored */
-	if (attr->map_ifindex)
+	if (attr->map_ifindex || attr->btf_vmlinux_value_type_id || attr->map_extra)
 		return -EINVAL;
+	/* BTF type info is accepted (must be a BTF fd) and otherwise ignored */
+	if (attr->btf_key_type_id || attr->btf_value_type_id) {
+		err = ur_btf_check_fd(attr->btf_fd);
+		if (err)
+			return err;
+	}
 
 	f_flags = bpf_get_file_flag(attr->map_flags);
 	if (f_flags < 0)
@@ -1196,7 +1294,7 @@ static int bpf_prog_attach_check_attach_type(const struct bpf_prog *prog,
 }
 
 /* last field in 'union bpf_attr' used by this command */
-#define	BPF_PROG_LOAD_LAST_FIELD expected_attach_type
+#define	BPF_PROG_LOAD_LAST_FIELD attach_prog_fd
 
 static int bpf_prog_load(union bpf_attr *attr)
 {
@@ -1233,8 +1331,12 @@ static int bpf_prog_load(union bpf_attr *attr)
 	    !capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
-	/* no device offload on this kernel; prog_name is accepted and ignored */
-	if (attr->prog_ifindex)
+	/* no device offload on this kernel; prog_name is accepted and ignored.
+	 * BTF func/line info is debug metadata only: accepted and ignored.
+	 */
+	if (attr->prog_ifindex || attr->attach_btf_id || attr->attach_prog_fd)
+		return -EINVAL;
+	if (attr->prog_btf_fd && ur_btf_check_fd(attr->prog_btf_fd))
 		return -EINVAL;
 
 	bpf_prog_load_fixup_attach_type(attr);
@@ -1848,6 +1950,9 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 		err = bpf_prog_query(&attr, uattr);
 		break;
 #endif
+	case BPF_BTF_LOAD:
+		err = bpf_btf_load(&attr);
+		break;
 	case BPF_PROG_TEST_RUN:
 		err = bpf_prog_test_run(&attr, uattr);
 		break;
