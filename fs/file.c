@@ -644,6 +644,54 @@ out_unlock:
 	return -EBADF;
 }
 
+/*
+ * BACKPORT (simplified) of close_range(2) from Linux 5.9/5.11.
+ * Android 15+ bionic posix_spawn() calls close_range(3, ~0U, CLOSE_RANGE_CLOEXEC)
+ * and _exit(127)s on ENOSYS, which broke netd starting dnsmasq (hotspot/tethering).
+ * CLOSE_RANGE_UNSHARE is only accepted when the fd table is not shared.
+ */
+#include <linux/close_range.h>
+SYSCALL_DEFINE3(close_range, unsigned int, fd, unsigned int, max_fd,
+		unsigned int, flags)
+{
+	struct files_struct *files = current->files;
+	struct fdtable *fdt;
+	unsigned int i;
+
+	if (flags & ~(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC))
+		return -EINVAL;
+	if (fd > max_fd)
+		return -EINVAL;
+	if ((flags & CLOSE_RANGE_UNSHARE) && atomic_read(&files->count) > 1)
+		return -EINVAL;
+
+	if (flags & CLOSE_RANGE_CLOEXEC) {
+		spin_lock(&files->file_lock);
+		fdt = files_fdtable(files);
+		if (max_fd >= fdt->max_fds)
+			max_fd = fdt->max_fds - 1;
+		for (i = fd; i <= max_fd && fd < fdt->max_fds; i++)
+			__set_close_on_exec(i, fdt);
+		spin_unlock(&files->file_lock);
+		return 0;
+	}
+
+	for (i = fd; ; i++) {
+		rcu_read_lock();
+		fdt = files_fdtable(files);
+		if (i >= fdt->max_fds || i > max_fd) {
+			rcu_read_unlock();
+			break;
+		}
+		rcu_read_unlock();
+		__close_fd(files, i);
+		cond_resched();
+		if (i == max_fd)
+			break;
+	}
+	return 0;
+}
+
 void do_close_on_exec(struct files_struct *files)
 {
 	unsigned i;
