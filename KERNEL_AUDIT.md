@@ -358,3 +358,114 @@ Before applying the repairs:
 - [ ] Repair charger probe/remove resource cleanup.
 - [ ] Run static checks and GitHub Actions after code repairs.
 - [ ] Physical charge/OTG/fuel-gauge/thermal regression testing remains mandatory.
+
+
+## Continued audit — SM5713 caller and lifecycle cross-check (2026-12-11)
+
+### CI result — Run #19
+
+GitHub Actions run `48831104115` completed with conclusion `success`.
+Both the static-audit steps and the permissive One UI Android 12 kernel build,
+boot image/ZIP packaging, and artifact upload completed successfully.
+
+Artifact: `mint-a50-audit-permissive-oneui12`
+SHA-256: `e7bc22203341cbd88bef7529a0094bfdbbaf2d8bd621a671a14899038d1a5691`
+
+This is a successful Android 12 build only. It does not establish Android 17 /
+One UI 9 compatibility or physical-device bootability.
+
+### CONFIRMED — IOCV status and history data are not validated before use
+
+**File:** `drivers/battery_v2/sm5713_fuelgauge.c`, `sm5713_fg_calculate_iocv()`
+
+The function reads `SM5713_FG_REG_END_V_IDX` into `ret` and immediately
+interprets its bits without checking whether the I2C read returned a negative
+errno. It then uses the low nibble as the history count and only clamps the
+upper bound. A zero, one, or two entry count is not rejected even though the
+calculation divides by `roop_max - 2` and indexes `roop_max - 1`,
+`roop_max - 2`, and `roop_max - 3`. This permits invalid arithmetic and
+out-of-bounds/negative indexing. Each voltage/current history read is also
+used without checking for a negative error; the CB history loop repeats the
+same unchecked-read pattern.
+
+The function is called from `sm5713_fg_reg_init()`, which then applies voltage
+calibration and writes the result to `SM5713_FG_REG_IOCV_MAN`. A negative
+errno must therefore not be allowed to flow into the register programming
+path as if it were a valid voltage. The repair must define and test a safe
+initialization failure/fallback contract before changing this path.
+
+### CONFIRMED — charger power-supply getters consume failed reads
+
+**File:** `drivers/battery_v2/sm5713_charger.c`
+
+The low-level byte-read helper returns a negative errno and leaves its output
+byte untouched on failure. The following getter paths do not check that
+return value before decoding the byte:
+
+- `psy_chg_get_online()` — STATUS1.
+- `psy_chg_get_status()` — STATUS1, STATUS2 and STATUS3.
+- `psy_chg_get_health()` — STATUS1.
+- `psy_chg_get_charge_type()` and `psy_chg_get_present()` — STATUS2.
+- `chg_get_input_current_limit()`, `chg_get_charging_current()`,
+  `chg_get_topoff_current()`, and `chg_get_regulation_voltage()` — setting
+  registers.
+
+The property dispatcher currently assigns these helper return values directly
+to `val->intval`; the repair should make the helpers return status separately
+from the decoded property value, then propagate the negative errno from
+`sm5713_chg_get_property()`. Do not turn a failed read into fabricated
+charging, presence, health, or current data.
+
+### CONFIRMED — charger probe/remove resource lifecycle is incomplete
+
+**File:** `drivers/battery_v2/sm5713_charger.c`
+
+Source review confirms:
+
+- Workqueue creation failure returns directly after allocating `charger` and
+  initializing its mutex, bypassing cleanup.
+- `power_supply_register()` returns a pointer with error-pointer semantics in
+  this kernel API; the charger probe checks only for NULL for both supplies.
+- The probe requests several IRQs, but the common failure label does not free
+  IRQs already acquired.
+- Failure and remove paths do not consistently destroy the AICL wake lock,
+  cancel delayed work, destroy the workqueue, remove created sysfs attributes,
+  and unregister both power supplies.
+- The remove function unregisters only `psy_chg`; `psy_otg` and the other
+  acquired resources are not unwound there.
+
+The repair must track acquisition state and unwind in reverse order. IRQs
+must only be freed after successful requests; the dynamically requested AICL
+IRQ and delayed work need their own synchronized teardown.
+
+### CONFIRMED — fuel-gauge probe/remove cleanup is incomplete
+
+**File:** `drivers/battery_v2/sm5713_fuelgauge.c`
+
+The fuel-gauge probe also checks `power_supply_register()` only for NULL rather
+than an error pointer. Its remove callback destroys the fuel-alert wake lock
+but does not unregister the power supply, free the allocated fuel-gauge and
+platform-data objects, free the requested IRQ, cancel delayed work, or remove
+the debugfs entry. The exact ownership and initialization conditions for each
+resource must be tracked before implementing cleanup.
+
+### Repair order and safety gates
+
+1. Define IOCV invalid-count and I2C-error behavior, including propagation
+   through the fuel-gauge initialization result; add focused tests for counts
+   0, 1, 2, the valid range, and values above the supported maximum.
+2. Convert charger read helpers and property callbacks to explicit errno
+   propagation; audit all remaining charger I2C call sites, not just getters.
+3. Correct power-supply registration error-pointer handling in charger and
+   fuel-gauge probes.
+4. Implement tracked, reverse-order probe unwind and synchronized remove for
+   charger, fuel gauge, and their IRQ/work/sysfs/debugfs/wakelock resources.
+5. Review MFD dummy-I2C-client and IRQ-descriptor cleanup on every core-probe
+   failure path.
+6. Add static guards for the repaired paths, then validate through GitHub
+   Actions on this audit branch.
+
+No SM5713 driver source was modified in this review. No charging-current
+limits, voltage thresholds, battery calibration data, or DTBO flashing behavior
+were changed. Android 17 compatibility and physical A50 validation remain
+unverified.
