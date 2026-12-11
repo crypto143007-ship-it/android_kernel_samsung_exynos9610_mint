@@ -812,19 +812,32 @@ static inline u8 _calc_limit_current_offset_to_mA(unsigned short mA)
 	return offset;
 }
 
-static inline int _reduce_input_limit_current(struct sm5713_charger_data *charger)
+static inline int _reduce_input_limit_current(struct sm5713_charger_data *charger,
+		int *new_limit)
 {
-	int input_limit = chg_get_input_current_limit(charger);
-	u8 offset = _calc_limit_current_offset_to_mA(input_limit - REDUCE_CURRENT_STEP);
+	int input_limit;
+	int ret;
+	u8 offset;
 
-	sm5713_update_reg(charger->i2c, SM5713_CHG_REG_VBUSCNTL, ((offset & 0x7F) << 0), (0x7F << 0));
+	ret = chg_get_input_current_limit(charger, &input_limit);
+	if (ret < 0)
+		return ret;
 
-	charger->input_current = chg_get_input_current_limit(charger);
+	offset = _calc_limit_current_offset_to_mA(input_limit - REDUCE_CURRENT_STEP);
+	ret = sm5713_update_reg(charger->i2c, SM5713_CHG_REG_VBUSCNTL,
+			((offset & 0x7F) << 0), (0x7F << 0));
+	if (ret < 0)
+		return ret;
+
+	ret = chg_get_input_current_limit(charger, new_limit);
+	if (ret < 0)
+		return ret;
+	charger->input_current = *new_limit;
 
 	dev_info(charger->dev, "reduce input-limit: [%dmA] to [%dmA]\n",
 			input_limit, charger->input_current);
 
-	return charger->input_current;
+	return 0;
 }
 
 static inline void _check_slow_rate_charging(struct sm5713_charger_data *charger)
@@ -848,16 +861,27 @@ static void aicl_work(struct work_struct *work)
 {
 	struct sm5713_charger_data *charger = container_of(work, struct sm5713_charger_data, aicl_work.work);
 	int input_limit;
+	int ret;
 	bool aicl_on = false;
 	u8 reg, aicl_cnt = 0;
 
 	dev_info(charger->dev, "%s - start\n", __func__);
 
 	mutex_lock(&charger->charger_mutex);
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS2, &reg);
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS2, &reg);
+	if (ret < 0) {
+		dev_err(charger->dev, "%s: failed to read charger status: %d\n",
+			__func__, ret);
+		goto out;
+	}
 	while ((reg & (0x1 << 0)) && charger->cable_type != SEC_BATTERY_CABLE_NONE) {
 		if (++aicl_cnt >= 2) {
-			input_limit = _reduce_input_limit_current(charger);
+			ret = _reduce_input_limit_current(charger, &input_limit);
+			if (ret < 0) {
+				dev_err(charger->dev, "%s: failed to reduce input current: %d\n",
+					__func__, ret);
+				break;
+			}
 			aicl_on = true;
 			if (input_limit <= MINIMUM_INPUT_CURRENT) {
 				break;
@@ -865,7 +889,12 @@ static void aicl_work(struct work_struct *work)
 			aicl_cnt = 0;
 		}
 		msleep(50);
-		sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS2, &reg);
+		ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS2, &reg);
+		if (ret < 0) {
+			dev_err(charger->dev, "%s: failed to read charger status: %d\n",
+				__func__, ret);
+			break;
+		}
 	}
 
 	if (aicl_on) {
@@ -876,6 +905,7 @@ static void aicl_work(struct work_struct *work)
 	}
 	_check_slow_rate_charging(charger);
 
+out:
 	mutex_unlock(&charger->charger_mutex);
 	wake_unlock(&charger->aicl_wake_lock);
 
