@@ -297,3 +297,64 @@ A malformed, reset, or otherwise unexpected history count can therefore cause di
 - [ ] Add bounds validation and safe fallback for invalid IOCV history counts.
 - [ ] Run static checks and GitHub Actions build after repairs.
 - [ ] Physical charge/OTG/fuel-gauge/thermal regression testing remains mandatory.
+
+## Continued audit — SM5713 I2C error-path review (2026-12-11)
+
+### CONFIRMED — SM5713 low-level I2C helpers return errors that callers must check
+
+**Files:** `drivers/mfd/sm5713_core.c`, `drivers/battery_v2/sm5713_charger.c`, `drivers/battery_v2/sm5713_fuelgauge.c`
+
+The low-level helper contracts are now verified from the MFD core:
+
+- `sm5713_read_reg()` returns 0 on success and a negative I2C errno after its retries fail; it writes the destination byte only on success.
+- `sm5713_read_word()` returns the 16-bit register value on success and a negative I2C errno after its retries fail.
+- `sm5713_bulk_read()` returns 0 on success and a negative errno on failure.
+
+The callers must therefore test the return value before using the destination byte or interpreting a word as register data.
+
+### HIGH — IOCV calculation consumes failed I2C reads as register values
+
+**File:** `drivers/battery_v2/sm5713_fuelgauge.c`, `sm5713_fg_calculate_iocv()`
+
+The initial read of `SM5713_FG_REG_END_V_IDX` is assigned to `ret`, but its negative-error case is not handled before bit tests and extraction of `roop_max`. Subsequent voltage/current history reads are also used in arithmetic, comparisons and buffer storage without checking for negative errors.
+
+This compounds the history-count defect: a failed status read can be mistaken for a count, and failed history reads can contaminate the IOCV calculation. The function must fail safely or use a documented, validated fallback before any buffer indexing or arithmetic. The appropriate caller behavior and fallback semantics must be checked before implementation; do not silently substitute a battery voltage or calibration value.
+
+### MEDIUM — charger property paths ignore read failures
+
+**File:** `drivers/battery_v2/sm5713_charger.c`
+
+Examples confirmed in source include:
+
+- `psy_chg_get_online()` ignores the return from `sm5713_read_reg()` before decoding the status byte.
+- `psy_chg_get_status()` performs three register reads and decodes their destination bytes without checking any return value.
+- `psy_chg_get_health()`, `psy_chg_get_charge_type()`, and `psy_chg_get_present()` similarly decode data after unchecked reads.
+- Several current/voltage getter helpers also ignore the read result before deriving a reported value.
+
+Because `sm5713_read_reg()` leaves the destination untouched on failure, these paths can report stale or uninitialized stack data as charger state. Each path should propagate the negative errno through the power-supply property callback, or use an explicitly justified safe fallback where the callback contract requires one.
+
+### Repair sequencing and safety
+
+No charging limits, register programming, battery calibration or DT hardware values were changed. No driver code has been modified in this I2C review.
+
+Before applying the repairs:
+
+1. Map every charger/fuel-gauge I2C call site and determine whether its helper returns a status code or a register value.
+2. Verify the exact power-supply callback error conventions and the tree's `power_supply_register()` error-pointer behavior.
+3. Repair the IOCV status/history read handling together with the `roop_max >= 3` validation, preserving the driver's intended initialization behavior.
+4. Repair charger getter error propagation without returning fabricated charging state.
+5. Implement charger probe/remove cleanup with tracked IRQ/workqueue/sysfs/power-supply acquisition and reverse-order unwind.
+6. Add focused static assertions and run the audit GitHub Actions build.
+
+### Updated status
+
+- [x] Verified low-level `sm5713_read_reg()`, `sm5713_read_word()`, and `sm5713_bulk_read()` return contracts.
+- [x] Confirmed unchecked I2C reads in IOCV history processing.
+- [x] Confirmed unchecked I2C reads in charger power-supply getter paths.
+- [ ] Map all remaining SM5713 charger/fuel-gauge I2C call sites.
+- [ ] Verify power-supply registration and callback error semantics.
+- [ ] Repair IOCV read-error handling and history-count bounds.
+- [ ] Repair charger getter error propagation.
+- [ ] Repair charger probe/remove resource cleanup.
+- [ ] Run static checks and GitHub Actions after code repairs.
+- [ ] Physical charge/OTG/fuel-gauge/thermal regression testing remains mandatory.
