@@ -29,6 +29,9 @@
 #  =========================
 #
 # shellcheck disable=SC1090
+
+# Fail immediately on command errors, including failures hidden by output pipelines.
+set -Ee -o pipefail
 #
 
 # [
@@ -201,9 +204,11 @@ BUILD_KERNEL() {
     fi
 }
 BUILD_RAMDISK() {
-    local comptype compcmd
+    local comptype compcmd ramdisk_source ramdisk_stage
     comptype="cpio"
     RAMDISK="ramdisk-new.cpio"
+    ramdisk_source="$TOP/tools/make/ramdisk"
+    ramdisk_stage="$TMP_DIR/ramdisk"
 
     case "$comptype" in
     gzip)  compcmd="gzip";                          RAMDISK="$RAMDISK.gz" ;;
@@ -220,16 +225,26 @@ BUILD_RAMDISK() {
     script_echo "I: Building ramdisk..."
     script_echo "Compression type: $comptype"
 
-    cd "$TOP/tools/make/ramdisk" || exit
-    find . | cpio -R 0:0 -H newc --quiet -o | $compcmd > "$TOP/tools/make/$RAMDISK"
-    cd "$TOP" || exit
+    rm -rf "$ramdisk_stage"
+    mkdir -p "$ramdisk_stage"
+    cp -a "$ramdisk_source/." "$ramdisk_stage/"
 
-    if [ ! -f "$TOP/tools/make/$RAMDISK" ]; then
+    # Apply AOSP-specific fstab changes to a staged copy before cpio creation.
+    # Keep the tracked source ramdisk untouched.
+    if [[ $BUILD_VARIANT == aosp ]]; then
+        script_echo "I: Remove product from staged fstab for AOSP."
+        sed -i '/product/d' "$ramdisk_stage/fstab.exynos9610"
+    fi
+
+    cd "$ramdisk_stage"
+    find . | cpio -R 0:0 -H newc --quiet -o | $compcmd > "$TOP/tools/make/$RAMDISK"
+    cd "$TOP"
+
+    if [ ! -s "$TOP/tools/make/$RAMDISK" ]; then
         script_echo " "
-		script_echo "E: Ramdisk not built successfully!"
-		script_echo "   Errors can be found above."
-		sleep 3
-		exit_script
+        script_echo "E: Ramdisk not built successfully!"
+        script_echo "   Errors can be found above."
+        exit_script
     fi
 }
 BUILD_IMAGE() {
@@ -241,9 +256,14 @@ BUILD_IMAGE() {
 	script_echo "     Android Version: $PLATFORM_VERSION"
 	script_echo "Security patch level: $PLATFORM_PATCH_LEVEL"
 
+    local kernel_cmdline="loop.max_part=7"
+    if $BUILD_KERNEL_PERMISSIVE; then
+        kernel_cmdline="androidboot.selinux=permissive $kernel_cmdline"
+    fi
+
     "$TOP/tools/make/bin/mkbootimg" \
         --kernel "$TOP/arch/arm64/boot/Image" --ramdisk "$TOP/tools/make/$RAMDISK" \
-        --cmdline "androidboot.selinux=permissive loop.max_part=7" --board "$DEVICE_KERNEL_BOARD" \
+        --cmdline "$kernel_cmdline" --board "$DEVICE_KERNEL_BOARD" \
         --base "$DEVICE_KERNEL_BASE" --pagesize "$DEVICE_KERNEL_PAGESIZE" \
         --kernel_offset "$DEVICE_KERNEL_OFFSET" --ramdisk_offset "$DEVICE_RAMDISK_OFFSET" \
         --second_offset "$DEVICE_SECOND_OFFSET" --tags_offset "$DEVICE_TAGS_OFFSET" \
@@ -274,13 +294,6 @@ BUILD_PACKAGE() {
 
     # Import AnyKernel3
     cp -r "$TOP/tools/make/package/"* "$TMP_DIR"
-
-    # Nuke product from fstab when building AOSP
-    if [[ $BUILD_VARIANT == aosp ]]; then
-        script_echo "I: Remove product from fstab for use with AOSP ROMs."
-        sed -i '/product/d' "$TOP/tools/make/ramdisk/fstab.exynos9610"
-        sed -i '/product/d' "$TOP/tools/make/ramdisk/fstab.exynos9610"
-    fi
 
     # Generate manifest
     {
