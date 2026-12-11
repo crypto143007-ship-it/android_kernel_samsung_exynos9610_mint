@@ -647,8 +647,21 @@ static ssize_t night_mode_store(struct device *dev,
 	if (enable >= NIGHT_MODE_MAX)
 		return -EINVAL;
 
-	if (level >= mdnie->tune->night_info->max_h)
-		return -EINVAL;
+	/*
+	 * One UI 8/9 (S26 FE framework) sends its own index scale: 0..10 custom,
+	 * +102/+204 offsets for other screen modes and 11+ for adaptive CCT steps.
+	 * Fold it onto this panel's table instead of rejecting it, and ignore the
+	 * level when turning night mode off.
+	 */
+	if (!enable) {
+		level = 0;
+	} else if (level >= mdnie->tune->night_info->max_h) {
+		unsigned int max = mdnie->tune->night_info->max_h - 1;
+
+		level %= 102;
+		if (level > max)
+			level = min_t(unsigned int, max, (level - max - 1) * (max + 1) / (101 - max));
+	}
 
 	mutex_lock(&mdnie->lock);
 
