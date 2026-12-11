@@ -24,7 +24,7 @@ jobs:
       - name: Install build and audit dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y             bc bzip2 git jq lib32stdc++6 libc6-dev-i386             libelf-dev libncurses5 p7zip-full python3             python-is-python3 shellcheck
+          sudo apt-get install -y bc bison bzip2 cpio flex git jq lib32stdc++6 libc6-dev-i386             libelf-dev libncurses5 libncurses5-dev libssl-dev p7zip-full python3             python-is-python3 shellcheck zip zlib1g-dev
 
       - name: Validate build script syntax
         run: |
@@ -56,9 +56,31 @@ jobs:
           test -f Documentation/device-db/a50.sh
           git diff --check
 
+      - name: Test AOSP ramdisk fstab staging
+        run: |
+          set -euo pipefail
+          testdir="$(mktemp -d)"
+          mkdir -p "$testdir/repo/tools/make" "$testdir/repo/out/tmp" "$testdir/extract"
+          cp -a tools/make/ramdisk "$testdir/repo/tools/make/"
+          export TOP="$testdir/repo"
+          export TMP_DIR="$testdir/repo/out/tmp"
+          export BUILD_VARIANT=aosp
+          script_echo() { :; }
+          exit_script() { echo "BUILD_RAMDISK failed" >&2; exit 1; }
+          function_block="$(sed -n '/^BUILD_RAMDISK() {/,/^}/p' build.sh)"
+          eval "$function_block"
+          BUILD_RAMDISK
+          (cd "$testdir/extract" && cpio -id --quiet < "$TOP/tools/make/ramdisk-new.cpio")
+          if grep -q '/product' "$testdir/extract/fstab.exynos9610"; then
+            echo "Product mount entries remain in the AOSP ramdisk"
+            exit 1
+          fi
+          grep -q '/product' "$TOP/tools/make/ramdisk/fstab.exynos9610"
+          rm -rf "$testdir"
+
       - name: Build enforcing OneUI Android 12 kernel
         run: |
-          ./build.sh --automated --device a50 --variant oneui --android 12
+          ./build.sh --automated --device a50 --variant oneui --android 12 -e
 
       - name: Upload kernel image and package
         uses: actions/upload-artifact@v4
