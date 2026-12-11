@@ -431,9 +431,17 @@ elif [ ! -f "$DEVICE_DB_DIR/$BUILD_DEVICE_NAME.sh" ]; then
     show_usage
 fi
 
-[[ -z $BUILD_ANDROID_PLATFORM ]]     && BUILD_ANDROID_PLATFORM=11
-[[ $BUILD_ANDROID_PLATFORM -lt 11 ]] && BUILD_ANDROID_PLATFORM=11
-[[ $BUILD_ANDROID_PLATFORM -gt 13 ]] && BUILD_ANDROID_PLATFORM=12
+[[ -z $BUILD_ANDROID_PLATFORM ]] && BUILD_ANDROID_PLATFORM=11
+
+# Only Android 11 and 12 have matching Mint config fragments in this tree.
+case "$BUILD_ANDROID_PLATFORM" in
+    11|12) ;;
+    *)
+        script_echo "E: Unsupported Android platform: $BUILD_ANDROID_PLATFORM"
+        script_echo "   Supported Android platforms: 11 and 12."
+        exit_script
+        ;;
+esac
 
 if [ -z "$BUILD_VARIANT" ]; then
     script_echo "E: No variant selected!"
