@@ -174,3 +174,12 @@ This is a confirmed build/installer artifact-flow omission. Before repairing it,
 
 File: tools/make/package/anykernel.sh. The One UI path applies Mint's vendor build.prop changes, init.mint.rc, fstab.sqzr, and Pageboost/RAM Plus init integration only when ro.vendor.build.version.sdk equals 30. Every other One UI vendor SDK falls into a message saying One UI 4 already has RAM Plus and skips those changes. This is not an Android 17 / One UI 9 integration path. The installer must be audited against the actual target vendor SDK, filesystem type (EROFS versus ext4), init rc locations, swap/pageboost services and current One UI RAM Plus behavior before applying modifications. Do not force legacy vendor edits onto a modern read-only vendor partition.
 
+
+
+### REPAIR — restore permissive as the default A50 development build mode
+
+The build script now initializes BUILD_KERNEL_PERMISSIVE=true, so a normal A50 development build retains the project's intended permissive behavior. The explicit -e/--enforcing option remains available as an opt-in override; -p/--permissive continues to select permissive mode explicitly. The audit workflow was changed from an enforcing-labeled Android 12 build to a permissive-labeled Android 12 build and invokes -p. This validates the legacy build path only; Android 17 / One UI 9 support remains unverified and is not implied by this Android 12 CI job.
+
+- [x] Default permissive mode restored in build.sh.
+- [x] CI workflow now requests the permissive configuration and labels its artifact accordingly.
+- [ ] Validate updated build script and permissive configuration in GitHub Actions (latest run #15 pending at documentation update).
