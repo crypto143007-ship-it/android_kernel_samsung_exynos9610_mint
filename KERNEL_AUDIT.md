@@ -79,6 +79,17 @@ were absent; larger values were silently changed to 12.
 **Repair:** Accept only Android 11 and 12 and reject every other value with a
 clear error before toolchain setup or build work begins.
 
+### FIXED — development workflow's explicit enforcing flag was ignored (low)
+
+**File:** `build.sh`, option parser
+
+The development matrix passes `-e` for enforcing builds, but the parser only
+recognized `-p`. Enforcing happened to remain the default, but `-e` was silently
+treated as an unused positional argument.
+
+**Repair:** Added explicit `-e` / `--enforcing` handling and documented it in
+build help. It explicitly selects the non-permissive build mode.
+
 ## Validation status
 
 - [x] Repository write access verified.
