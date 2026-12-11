@@ -469,3 +469,36 @@ No SM5713 driver source was modified in this review. No charging-current
 limits, voltage thresholds, battery calibration data, or DTBO flashing behavior
 were changed. Android 17 compatibility and physical A50 validation remain
 unverified.
+
+
+## SM5713 repair milestone — IOCV validation and error propagation (2026-12-11)
+
+### Code repair committed
+
+Commit: `07a117eb694b47ad8a659b0bd6038cf1e25f5d62`
+
+File: `drivers/battery_v2/sm5713_fuelgauge.c`
+
+The IOCV calculation now:
+
+- Stops immediately when the history-status I2C read fails.
+- Rejects LB history counts below 3 or above `FG_INIT_B_LEN` before division or indexing.
+- Checks every LB and CB voltage/current history read before decoding or using it.
+- Preserves the original history-status word separately so CB ring-index selection does not depend on a later calculation result.
+- Propagates IOCV failure through `sm5713_fg_reg_init()` and `sm5713_fg_init()`, preventing a negative errno from being calibrated and written as `IOCV_MAN`.
+- Checks AUX status and JIG reserved-register reads on the IOCV initialization path before using their values.
+
+No battery calibration, voltage/current limits, charge programming, or DT data were changed.
+
+### Validation
+
+- [x] Patch committed only to `audit/mint-kernel-audit`.
+- [x] Commit diff reviewed for LB/CB read checks, history bounds, and caller propagation.
+- [ ] Run static checks and compile after this driver change.
+- [ ] Add/run focused IOCV tests for counts 0, 1, 2, 3, supported maximum, above maximum, and injected I2C failures.
+- [ ] Review partial fuel-gauge register initialization behavior when IOCV validation fails; do not claim runtime recovery until verified.
+- [ ] Physical A50 fuel-gauge and charging regression tests remain required.
+
+### CI baseline
+
+Run #20 (`48833806987`) completed successfully on the documentation-only predecessor commit `7700992e877baace9067f7f2cf3c601f04c27f56`. It validates the existing permissive Android 12 build path, not the IOCV code change. A successful compile for commit `07a117e` is still pending.
