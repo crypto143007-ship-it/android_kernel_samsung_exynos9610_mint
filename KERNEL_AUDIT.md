@@ -52,16 +52,35 @@ the failed build command.
 commands and failed pipeline elements stop the build instead of proceeding to
 packaging.
 
+### FIXED — toolchain setup failed on a tracked broken symlink (high)
+
+**Files:** `toolchain` (repository root), `build.sh`, `VERIFY_TOOLCHAIN()`
+
+The repository tracked a symlink named `toolchain` pointing to the
+machine-specific absolute path `/home/gord/toolchains/proton`. On GitHub
+Actions that target does not exist, so the build script treated the path as
+missing and then failed to clone because the broken symlink still occupied the
+destination.
+
+**Repair:** Removed the machine-specific symlink from this audit branch. The
+build script now removes a broken toolchain symlink safely, verifies that an
+existing toolchain directory is a Git worktree before pulling, uses a
+fast-forward-only update, and reports unusable path collisions clearly.
+
 ## Validation status
 
 - [x] Repository write access verified.
 - [x] Isolated audit branch created from `ultimate-a50`.
 - [x] Static patch-context assertions passed for all three repairs.
-- [ ] Bash syntax validation in GitHub Actions.
+- [x] Bash syntax and ShellCheck error-level validation in GitHub Actions.
 - [ ] Enforcing OneUI kernel build and boot-image packaging.
 - [ ] Permissive build verification.
 - [ ] AOSP ramdisk archive inspection.
 - [ ] Device boot and hardware validation on a physical Galaxy A50.
+
+The first build attempt passed all static checks but stopped at the broken
+tracked toolchain symlink. That path has now been removed and the setup logic
+repaired; a subsequent build run is required to establish compilation.
 
 A successful source edit is not evidence of a successful kernel build or a
 bootable image. Do not mark those pending checks complete until their workflow
