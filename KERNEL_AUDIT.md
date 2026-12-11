@@ -183,3 +183,56 @@ The build script now initializes BUILD_KERNEL_PERMISSIVE=true, so a normal A50 d
 - [x] Default permissive mode restored in build.sh.
 - [x] CI workflow now requests the permissive configuration and labels its artifact accordingly.
 - [ ] Validate updated build script and permissive configuration in GitHub Actions (latest run #15 pending at documentation update).
+
+
+## Continued audit — DTB/DTBO artifact-flow verification (2026-12-11)
+
+### CI result — Run #15
+
+GitHub Actions run `48819881342` completed successfully. The job's static checks, build-script syntax checks, repair guards, AOSP ramdisk staging test, permissive One UI Android 12 kernel build, and artifact upload all completed successfully.
+
+**Scope limitation:** this is still the legacy Android 12 build target. It does not validate Android 17 / One UI 9 compatibility or physical-device bootability.
+
+### CONFIRMED — DTBO output is omitted from the installable ZIP
+
+Source inspection confirms all of the following:
+
+- `arch/arm64/boot/Makefile` defines `dtbo_exynos.img` as a build target assembled from Samsung overlay objects.
+- `arch/arm64/boot/dts/Makefile` lists six A50 overlays: revisions `00`, `01`, `02`, `03`, `04`, and `06`.
+- `build.sh` moves `dtb_exynos.img` to the package staging directory as `dtb.img`, but does not move `dtbo_exynos.img`.
+- `tools/make/package/anykernel.sh` calls `flash_generic dtb` after flashing boot and contains no DTBO installation step.
+
+This confirms the DTBO artifact-flow omission. It does **not** yet establish which overlay revision is correct for every A50 board, the actual DTBO partition name/layout on the target device, or whether the AnyKernel helper supports the required image format and write method.
+
+### SAFETY HOLD — no DTBO flashing change yet
+
+Do not add a guessed `dtbo` partition write or select a board overlay based only on the source filename. Before changing the installer, obtain and verify:
+
+1. The exact partition map/PIT for the target SM-A505F variant and its DTBO partition identifier.
+2. The stock device's DTBO image/header and overlay table, including board ID/revision matching.
+3. The boot chain's expected DTBO image format and whether the bootloader or vendor boot flow consumes a separate DTBO partition on this device.
+4. The exact AnyKernel `flash_generic` implementation and its handling of partition lookup, image validation, and write failures.
+5. A package-level test proving the selected DTBO is included and that the installer refuses to write if the partition cannot be positively identified.
+
+Until those checks are complete, the correct action is to preserve the current installer and document the omission, not to risk overwriting an unknown partition.
+
+### Related installer compatibility observation
+
+The A50 device database still declares Android platform metadata as `12.0.0` with patch level `2022-09`. The AnyKernel One UI integration also applies its legacy Pageboost/RAM Plus modifications only when vendor SDK is exactly `30`; other One UI SDK values skip those edits. This remains a compatibility gap for the Android 17 / One UI 9 target, not a reason to force legacy vendor modifications onto a modern vendor image.
+
+### Updated validation record
+
+- [x] Run #15 permissive Android 12 One UI build and package completed successfully.
+- [x] Confirmed six A50 DTBO overlay inputs are declared in the DTS Makefile.
+- [x] Confirmed DTBO image target exists in the ARM64 boot Makefile.
+- [x] Confirmed build packaging stages DTB but omits DTBO.
+- [x] Confirmed AnyKernel installer flashes DTB only.
+- [ ] Verify A50 PIT/partition map and stock DTBO format.
+- [ ] Verify AnyKernel flash helper implementation.
+- [ ] Validate board-revision selection against physical-device identity.
+- [ ] Add guarded DTBO packaging/install only after the above checks.
+- [ ] Android 17 / One UI 9 compatibility and physical-device testing remain pending.
+
+### SELinux target clarification
+
+The authoritative target for this development branch remains **permissive by default**. SELinux permissive mode is intentional and is not classified as a defect. The explicit enforcing override is retained only as an opt-in build option. The successful Run #15 artifact validates the permissive legacy Android 12 build path; it does not establish Android 17 compatibility.
