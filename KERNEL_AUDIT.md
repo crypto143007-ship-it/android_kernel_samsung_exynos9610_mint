@@ -67,6 +67,18 @@ build script now removes a broken toolchain symlink safely, verifies that an
 existing toolchain directory is a Git worktree before pulling, uses a
 fast-forward-only update, and reports unusable path collisions clearly.
 
+### FIXED — unsupported Android targets were silently clamped or failed late (medium)
+
+**File:** `build.sh`, Android platform argument validation
+
+The script clamped values above Android 13 to Android 12, but this tree only
+contains the matching Mint Android 11 and 12 configuration fragments. Android
+13 could pass the range check and then fail later because its config fragments
+were absent; larger values were silently changed to 12.
+
+**Repair:** Accept only Android 11 and 12 and reject every other value with a
+clear error before toolchain setup or build work begins.
+
 ## Validation status
 
 - [x] Repository write access verified.
