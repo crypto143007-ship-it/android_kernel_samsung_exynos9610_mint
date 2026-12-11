@@ -236,3 +236,64 @@ The A50 device database still declares Android platform metadata as `12.0.0` wit
 ### SELinux target clarification
 
 The authoritative target for this development branch remains **permissive by default**. SELinux permissive mode is intentional and is not classified as a defect. The explicit enforcing override is retained only as an opt-in build option. The successful Run #15 artifact validates the permissive legacy Android 12 build path; it does not establish Android 17 compatibility.
+
+
+## Continued audit — SM5713 charging and fuel-gauge review (2026-12-11)
+
+### Scope inspected
+
+Reviewed the A50 board overlay's SM5713 I2C declaration, battery/fuel-gauge device-tree data, and the source files:
+
+- `drivers/battery_v2/sm5713_charger.c`
+- `drivers/battery_v2/sm5713_fuelgauge.c`
+- `drivers/battery_v2/Makefile`
+- `drivers/battery_v2/Kconfig`
+
+The device tree declares SM5713 on I2C bus 1 at address 0x49, enables the charger/fuel-gauge data nodes, and names the Samsung battery charger and fuel-gauge supplies. This establishes the intended hardware binding, not physical operation.
+
+### HIGH — SM5713 charger probe/remove cleanup is incomplete (source-confirmed)
+
+**File:** `drivers/battery_v2/sm5713_charger.c`
+
+The probe path allocates charger state, creates a workqueue, initializes delayed work and a wake lock, registers two power supplies, creates a sysfs attribute, and requests multiple IRQs. The failure labels do not unwind all resources acquired earlier in that sequence.
+
+Confirmed gaps from source inspection:
+
+- If `create_singlethread_workqueue()` fails, probe returns immediately without freeing the allocated charger state or destroying its mutex.
+- If a later power-supply or IRQ setup step fails, the error path does not consistently destroy the workqueue, cancel delayed work, destroy the wake lock, or free IRQs already requested.
+- The remove callback unregisters only the charger power supply and frees the charger structure. It does not unregister the OTG supply, release requested IRQs, cancel/destroy work, destroy the wake lock, or destroy the workqueue.
+
+This is a lifecycle/resource-management defect. A repair needs explicit acquisition tracking and reverse-order unwind labels; blindly adding unconditional cleanup risks freeing resources that were never acquired. The exact power-supply registration error-pointer handling should also be checked against this tree's power-supply core before patching.
+
+**Status:** documented; repair pending a complete probe/remove cleanup patch and compile validation.
+
+### MEDIUM — SM5713 fuel-gauge IOCV history length is not validated before indexing/division (source-confirmed guard omission)
+
+**File:** `drivers/battery_v2/sm5713_fuelgauge.c`, `sm5713_fg_calculate_iocv()`
+
+The function extracts `roop_max` from the low nibble of the fuel-gauge history status register and clamps only values above `FG_INIT_B_LEN`. It does not reject or handle values below three before:
+
+- dividing accumulated values by `roop_max - 2`;
+- indexing `roop_max - 1`, `roop_max - 2`, and `roop_max - 3`.
+
+A malformed, reset, or otherwise unexpected history count can therefore cause division by zero/negative division and invalid array indexing. Normal SM5713 operation may constrain this field, so hardware-level reachability still needs confirmation; the function should nevertheless validate the count before using it.
+
+**Status:** source-level robustness defect documented; no hardware behavior assumed and no code change made yet.
+
+### Additional review notes
+
+- The charger and fuel-gauge drivers are included through the Samsung battery-v2 Kconfig/Makefile selections.
+- The charger parser uses a global node-name lookup for `battery` and silently falls back to 4200 mV and 4500 mA if properties are absent. The target DT currently supplies board battery data, but the parser's node lookup and defaults need a separate binding/variant review.
+- Charger register read helpers in the inspected property paths do not consistently propagate I2C read errors before interpreting the output byte. Audit all call sites and the low-level helper contract before treating this as a separate confirmed defect.
+- Do not change charge voltage/current limits or fuel-gauge calibration tables without matching Samsung A50 battery specifications and physical measurements.
+
+### Updated status
+
+- [x] SM5713 device-tree binding and A50 battery-data node located.
+- [x] Charger probe/remove resource-lifecycle gaps identified.
+- [x] Fuel-gauge IOCV history-count validation gap identified.
+- [ ] Verify low-level SM5713 I2C helper return contracts and all caller error handling.
+- [ ] Implement staged charger probe/remove cleanup.
+- [ ] Add bounds validation and safe fallback for invalid IOCV history counts.
+- [ ] Run static checks and GitHub Actions build after repairs.
+- [ ] Physical charge/OTG/fuel-gauge/thermal regression testing remains mandatory.
