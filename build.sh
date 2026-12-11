@@ -90,11 +90,22 @@ VERIFY_TOOLCHAIN() {
     sleep 2
     script_echo " "
 
+    # Older developer checkouts contained an absolute toolchain symlink.
+    # Remove it only when it is broken; never overwrite a valid local toolchain.
+    if [ -L "$TOOLCHAIN" ] && [ ! -e "$TOOLCHAIN" ]; then
+        script_echo "I: Removing broken toolchain symlink"
+        rm -f "$TOOLCHAIN"
+    fi
+
     if [ -d "$TOOLCHAIN" ]; then
+        if ! git -C "$TOOLCHAIN" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            script_echo "E: Toolchain path exists but is not a Git repository!"
+            script_echo "   Remove or rename \"$TOOLCHAIN\" and retry."
+            exit_script
+        fi
+
         script_echo "I: Toolchain found at repository root"
-        cd "$TOOLCHAIN" || exit
-        git pull
-        cd "$TOP" || exit
+        git -C "$TOOLCHAIN" pull --ff-only
 
         if $BUILD_KERNEL_CI; then
             if [[ $BUILD_PREF_COMPILER_VERSION == proton ]]; then
@@ -103,6 +114,10 @@ VERIFY_TOOLCHAIN() {
                 sudo chown -R "$(whoami)" '/root'
             fi
         fi
+    elif [ -e "$TOOLCHAIN" ] || [ -L "$TOOLCHAIN" ]; then
+        script_echo "E: Toolchain path exists but is not a usable directory!"
+        script_echo "   Inspect \"$TOOLCHAIN\" before retrying."
+        exit_script
     else
         script_echo "I: Toolchain not found at repository root"
         script_echo "   Downloading recommended toolchain at \"$TOOLCHAIN\"..."
@@ -110,12 +125,12 @@ VERIFY_TOOLCHAIN() {
     fi
 
     export PATH="${TOOLCHAIN}/bin:$PATH"
-	export LD_LIBRARY_PATH="${TOOLCHAIN}/lib:$LD_LIBRARY_PATH"
+    export LD_LIBRARY_PATH="${TOOLCHAIN}/lib:$LD_LIBRARY_PATH"
 
     # Proton Clang 13
     export CROSS_COMPILE="aarch64-linux-gnu-"
-	export CROSS_COMPILE_ARM32="arm-linux-gnueabi-"
-	export CC="$BUILD_PREF_COMPILER"
+    export CROSS_COMPILE_ARM32="arm-linux-gnueabi-"
+    export CC="$BUILD_PREF_COMPILER"
 }
 VERIFY_DEFCONFIG() {
     if [ ! -f "$BUILD_CONFIG_DIR/$BUILD_DEVICE_CONFIG" ]; then
