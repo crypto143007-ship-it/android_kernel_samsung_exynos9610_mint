@@ -352,6 +352,7 @@ show_usage() {
 	script_echo "-k, --kernelsu            Pre-root the kernel with KernelSU."
 	script_echo "                          Not available for 'recovery' variant."
 	script_echo "-n, --no-clean            Do not clean up before build."
+	script_echo "-e, --enforcing           Build kernel with SELinux enforcing (default)."
 	script_echo "-p, --permissive          Build kernel with SELinux fully permissive. NOT RECOMMENDED!"
 	script_echo " "
 	script_echo "-h, --help                Show this message."
@@ -407,6 +408,9 @@ while [ $# -gt 0 ]; do
         shift ;;
     -n|--no-clean)
         BUILD_KERNEL_DIRTY=true
+        shift ;;
+    -e|--enforcing)
+        BUILD_KERNEL_PERMISSIVE=false
         shift ;;
     -p|--permissive)
         BUILD_KERNEL_PERMISSIVE=true
