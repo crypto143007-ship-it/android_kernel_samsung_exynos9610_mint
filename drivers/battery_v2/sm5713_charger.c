@@ -239,66 +239,66 @@ static void chg_set_autostop(struct sm5713_charger_data *charger, bool enable)
 	sm5713_update_reg(charger->i2c, SM5713_CHG_REG_CHGCNTL4, (enable << 6), (0x1 << 6));
 }
 
-static int chg_get_input_current_limit(struct sm5713_charger_data *charger)
+static int chg_get_input_current_limit(struct sm5713_charger_data *charger, int *value)
 {
 	u8 reg;
+	int ret;
 
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_VBUSCNTL, &reg);
-
-	return ((reg & 0x7F) * 25) + 100;
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_VBUSCNTL, &reg);
+	if (ret < 0)
+		return ret;
+	*value = ((reg & 0x7F) * 25) + 100;
+	return 0;
 }
 
-static int chg_get_charging_current(struct sm5713_charger_data *charger)
+static int chg_get_charging_current(struct sm5713_charger_data *charger, int *value)
 {
 	u8 reg;
-	int fast_curr;
+	int ret;
 
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_CHGCNTL2, &reg);
-
-	if ((reg & 0x7F) >= 0x44) {
-		fast_curr = 3500;
-	} else {
-		fast_curr = ((reg & 0x7F) * 50) + 100;
-	}
-
-	return fast_curr;
-}
-
-static int chg_get_topoff_current(struct sm5713_charger_data *charger)
-{
-	u8 reg;
-	int topoff;
-
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_CHGCNTL5, &reg);
-
-	if ((reg & 0x1F) >= 0x14) {
-		topoff = 600;
-	} else {
-		topoff = ((reg & 0x1F) * 25) + 100;
-	}
-
-	return topoff;
-}
-
-static int chg_get_regulation_voltage(struct sm5713_charger_data *charger)
-{
-	u8 reg;
-	int float_voltage;
-
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_CHGCNTL4, &reg);
-
-	reg = reg & 0x3F;
-
-	if (reg <= 0x03)	/* BATREG = 3.70 ~ 3.85V in 0.05V steps */
-		float_voltage = 3700 + (reg * 50);
-	else if (reg <= 0x5)	/* BATREG = 3.90, 4.0V in 0.1V steps */
-		float_voltage = 3900 + ((reg - 0x4) * 100);
-	else if (reg <= 0x3F)	/* BATREG = 4.05 ~ 4.62V in 0.01V steps */
-		float_voltage = 4050 + ((reg - 0x6) * 10);
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_CHGCNTL2, &reg);
+	if (ret < 0)
+		return ret;
+	if ((reg & 0x7F) >= 0x44)
+		*value = 3500;
 	else
-		float_voltage = 4620;
+		*value = ((reg & 0x7F) * 50) + 100;
+	return 0;
+}
 
-	return float_voltage;
+static int chg_get_topoff_current(struct sm5713_charger_data *charger, int *value)
+{
+	u8 reg;
+	int ret;
+
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_CHGCNTL5, &reg);
+	if (ret < 0)
+		return ret;
+	if ((reg & 0x1F) >= 0x14)
+		*value = 600;
+	else
+		*value = ((reg & 0x1F) * 25) + 100;
+	return 0;
+}
+
+static int chg_get_regulation_voltage(struct sm5713_charger_data *charger, int *value)
+{
+	u8 reg;
+	int ret;
+
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_CHGCNTL4, &reg);
+	if (ret < 0)
+		return ret;
+	reg &= 0x3F;
+	if (reg <= 0x03)
+		*value = 3700 + (reg * 50);
+	else if (reg <= 0x5)
+		*value = 3900 + ((reg - 0x4) * 100);
+	else if (reg <= 0x3F)
+		*value = 4050 + ((reg - 0x6) * 10);
+	else
+		*value = 4620;
+	return 0;
 }
 
 #define PRINT_CHG_REG_NUM   32
@@ -389,100 +389,103 @@ ssize_t sm5713_chg_store_attrs(struct device *dev, struct device_attribute *attr
 	return ret;
 }
 
-static int psy_chg_get_online(struct sm5713_charger_data *charger)
+static int psy_chg_get_online(struct sm5713_charger_data *charger, int *value)
 {
 	u8 reg;
+	int ret;
 
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS1, &reg);
-
-	return (reg & 0x1) ? 1 : 0;
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS1, &reg);
+	if (ret < 0)
+		return ret;
+	*value = (reg & 0x1) ? 1 : 0;
+	return 0;
 }
 
-static int psy_chg_get_status(struct sm5713_charger_data *charger)
+static int psy_chg_get_status(struct sm5713_charger_data *charger, int *value)
 {
-	int status = POWER_SUPPLY_STATUS_UNKNOWN;
 	u8 reg_st1, reg_st2, reg_st3;
+	int ret;
 
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS1, &reg_st1);
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS2, &reg_st2);
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS3, &reg_st3);
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS1, &reg_st1);
+	if (ret < 0)
+		return ret;
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS2, &reg_st2);
+	if (ret < 0)
+		return ret;
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS3, &reg_st3);
+	if (ret < 0)
+		return ret;
 	dev_info(charger->dev, "%s: STATUS1(0x%02x), STATUS2(0x%02x), STATUS3(0x%02x)\n",
 		__func__, reg_st1, reg_st2, reg_st3);
-
-	if (reg_st2 & (0x1 << 5)) { /* check: Top-off */
-		status = POWER_SUPPLY_STATUS_FULL;
-	} else if (reg_st2 & (0x1 << 3)) {  /* check: Charging ON */
-		status = POWER_SUPPLY_STATUS_CHARGING;
-	} else {
-		if (reg_st1 & (0x1 << 0)) { /* check: VBUS_POK */
-			status = POWER_SUPPLY_STATUS_NOT_CHARGING;
-		} else {
-			status = POWER_SUPPLY_STATUS_DISCHARGING;
-		}
-	}
-
-	return status;
+	if (reg_st2 & (0x1 << 5))
+		*value = POWER_SUPPLY_STATUS_FULL;
+	else if (reg_st2 & (0x1 << 3))
+		*value = POWER_SUPPLY_STATUS_CHARGING;
+	else if (reg_st1 & (0x1 << 0))
+		*value = POWER_SUPPLY_STATUS_NOT_CHARGING;
+	else
+		*value = POWER_SUPPLY_STATUS_DISCHARGING;
+	return 0;
 }
 
-static int psy_chg_get_health(struct sm5713_charger_data *charger)
+static int psy_chg_get_health(struct sm5713_charger_data *charger, int *value)
 {
 	u8 reg;
-	int health = POWER_SUPPLY_HEALTH_GOOD;
+	int ret;
 
-	if (charger->is_charging) {
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS1, &reg);
+	if (ret < 0)
+		return ret;
+	if (charger->is_charging)
 		chg_set_wdt_tmr_reset(charger);
-	}
 	chg_print_regmap(charger);  /* please keep this log message */
-
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS1, &reg);
-
 	if (reg & (0x1 << 0)) {
 		charger->unhealth_cnt = 0;
-		health = POWER_SUPPLY_HEALTH_GOOD;
+		*value = POWER_SUPPLY_HEALTH_GOOD;
+	} else if (charger->unhealth_cnt < HEALTH_DEBOUNCE_CNT) {
+		*value = POWER_SUPPLY_HEALTH_GOOD;
+		charger->unhealth_cnt++;
+	} else if (reg & (0x1 << 2)) {
+		*value = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+	} else if (reg & (0x1 << 1)) {
+		*value = POWER_SUPPLY_HEALTH_UNDERVOLTAGE;
 	} else {
-		if (charger->unhealth_cnt < HEALTH_DEBOUNCE_CNT) {
-			health = POWER_SUPPLY_HEALTH_GOOD;
-			charger->unhealth_cnt++;
-		} else {
-			if (reg & (0x1 << 2)) {
-				health = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
-			} else if (reg & (0x1 << 1)) {
-				health = POWER_SUPPLY_HEALTH_UNDERVOLTAGE;
-			}
-		}
+		*value = POWER_SUPPLY_HEALTH_GOOD;
 	}
-
-	return health;
+	return 0;
 }
 
-static int psy_chg_get_charge_type(struct sm5713_charger_data *charger)
+static int psy_chg_get_charge_type(struct sm5713_charger_data *charger, int *value)
 {
-	int charge_type;
 	u8 reg;
+	int ret;
 
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS2, &reg);
-
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS2, &reg);
+	if (ret < 0)
+		return ret;
 	if (charger->is_charging) {
 		if (charger->slow_rate_chg_mode) {
 			dev_info(charger->dev, "%s: slow rate charge mode\n", __func__);
-			charge_type = POWER_SUPPLY_CHARGE_TYPE_SLOW;
+			*value = POWER_SUPPLY_CHARGE_TYPE_SLOW;
 		} else {
-			charge_type = POWER_SUPPLY_CHARGE_TYPE_FAST;
+			*value = POWER_SUPPLY_CHARGE_TYPE_FAST;
 		}
 	} else {
-		charge_type = POWER_SUPPLY_CHARGE_TYPE_NONE;
+		*value = POWER_SUPPLY_CHARGE_TYPE_NONE;
 	}
-
-	return charge_type;
+	return 0;
 }
 
-static int psy_chg_get_present(struct sm5713_charger_data *charger)
+static int psy_chg_get_present(struct sm5713_charger_data *charger, int *value)
 {
 	u8 reg;
+	int ret;
 
-	sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS2, &reg);
-
-	return (reg & (0x1 << 2)) ? 0 : 1;
+	ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_STATUS2, &reg);
+	if (ret < 0)
+		return ret;
+	*value = (reg & (0x1 << 2)) ? 0 : 1;
+	return 0;
 }
 
 static int sm5713_chg_get_property(struct power_supply *psy,
@@ -492,42 +495,61 @@ static int sm5713_chg_get_property(struct power_supply *psy,
 	struct sm5713_charger_data *charger =
 		power_supply_get_drvdata(psy);
 	enum power_supply_ext_property ext_psp = (enum power_supply_ext_property) psp;
+	int ret;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		val->intval = psy_chg_get_online(charger);
+		ret = psy_chg_get_online(charger, &val->intval);
+		if (ret < 0)
+			return ret;
 		break;
 	case POWER_SUPPLY_PROP_STATUS:
-		val->intval = psy_chg_get_status(charger);
+		ret = psy_chg_get_status(charger, &val->intval);
+		if (ret < 0)
+			return ret;
 		break;
 	case POWER_SUPPLY_PROP_HEALTH:
-		val->intval = psy_chg_get_health(charger);
+		ret = psy_chg_get_health(charger, &val->intval);
+		if (ret < 0)
+			return ret;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_MAX: /* get input current which was set */
 		val->intval = charger->input_current;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_AVG: /* get input current which was read */
-		val->intval = chg_get_input_current_limit(charger);
+		ret = chg_get_input_current_limit(charger, &val->intval);
+		if (ret < 0)
+			return ret;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW: /* get charge current which was set */
 		val->intval = charger->charging_current;
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT: /* get charge current which was read */
-		val->intval = chg_get_charging_current(charger);
+		ret = chg_get_charging_current(charger, &val->intval);
+		if (ret < 0)
+			return ret;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_FULL:
-		val->intval = chg_get_topoff_current(charger);
+		ret = chg_get_topoff_current(charger, &val->intval);
+		if (ret < 0)
+			return ret;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
-		val->intval = psy_chg_get_charge_type(charger);
+		ret = psy_chg_get_charge_type(charger, &val->intval);
+		if (ret < 0)
+			return ret;
 		break;
 #if defined(CONFIG_BATTERY_SWELLING) || defined(CONFIG_BATTERY_SWELLING_SELF_DISCHARGING)
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
-		val->intval = chg_get_regulation_voltage(charger);
+		ret = chg_get_regulation_voltage(charger, &val->intval);
+		if (ret < 0)
+			return ret;
 		break;
 #endif
 	case POWER_SUPPLY_PROP_PRESENT:
-		val->intval = psy_chg_get_present(charger);
+		ret = psy_chg_get_present(charger, &val->intval);
+		if (ret < 0)
+			return ret;
 		break;
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
 		val->intval = charger->charge_mode;
