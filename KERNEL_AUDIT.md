@@ -126,3 +126,39 @@ logs or device test results are available.
 - Do not force-push, rewrite history, or delete existing branches.
 - Preserve the existing Mint source and device support.
 - Keep this report updated as findings are confirmed, repaired, and tested.
+
+
+## Follow-up audit — Android 17 target and SELinux intent (2026-12-11)
+
+### CORRECTION — SELinux permissive is intentional for this target
+
+The Galaxy A50 Mint development ROM target is Android 17 / One UI 9. The permissive SELinux boot configuration is intentional and must be preserved; do not classify permissive mode itself as a kernel defect or silently change the default target to enforcing.
+
+The initial build-script repair only controls the mkbootimg --cmdline argument. The board DTBO source arch/arm64/boot/dts/exynos/exynos9610-universal9610.dts independently contains androidboot.selinux=permissive in its chosen.bootargs. Therefore, the earlier CI job named enforcing OneUI build does not prove that the resulting device boots enforcing: the DTBO bootargs must also be accounted for. Treat SELinux mode as intentionally permissive for this development target, and remove or redesign any enforcing-mode claims/tests unless the user explicitly asks for enforcing mode.
+
+### BLOCKER — Android 17 / One UI 9 is not represented by the current build matrix
+
+The current build.sh explicitly accepts only Android 11 and 12, and the matching Mint config fragments are mint_partial-deknox-11.config and mint_partial-deknox-12.config. The device database also reports PLATFORM_VERSION=12.0.0 and patch level 2022-09. The latest successful CI build is explicitly an Android 12 OneUI build, not an Android 17 build.
+
+This is a build-target/metadata gap, not proof that Linux 4.14 cannot boot the Android 17 ROM. Do not simply change the accepted number to 17 or relabel the artifact: first compare the Android 17 ROM's vendor interfaces, kernel requirements, boot image format, DTB/DTBO expectations, modules and required kernel configuration against this 4.14.357 source. Until that compatibility audit and a matching build are complete, Android 17 boot compatibility is UNVERIFIED.
+
+### Hardware/device-tree audit — initial observations
+
+- The A50 device build uses the Exynos9610 SoC tree and the exynos9610-universal9610.dtbo board overlay.
+- The overlay identifies the board as UNIVERSAL9610 A50 Rev 0.1, and contains board-specific PMIC/regulator, display, camera and modem data.
+- The overlay's chosen bootargs include permissive SELinux independently of the build-script command line.
+- The source contains Exynos9610 clock, power-domain, reserved-memory, camera, display and battery DTSI files; presence alone does not prove each path is correctly configured or functional on the target ROM.
+
+No hardware-driver defect is marked confirmed from source inspection alone. Continue with DTB/DTBO packaging and board-revision validation, then audit PMIC/charging, thermal, display, camera, USB, SCSC Wi-Fi/Bluetooth and modem integration against the target Android 17 vendor image.
+
+### Updated verification record
+
+- [x] GitHub Actions run 11 completed successfully.
+- [x] Static checks and AOSP ramdisk staging test passed.
+- [x] OneUI Android 12 kernel compilation completed.
+- [x] Boot image and ZIP packaging completed and artifact uploaded.
+- [ ] Permissive Android 17 / One UI 9 build.
+- [ ] Validate the DTB and DTBO actually packaged and selected by the A50 boot chain.
+- [ ] Physical Galaxy A50 boot and hardware regression testing.
+
+The successful CI artifact is named MintBeta-11.A12.OneUI4-Enforcing_A50.CI.zip; it is an Android 12 build. It must not be represented as an Android 17 image or a device-verified build.
