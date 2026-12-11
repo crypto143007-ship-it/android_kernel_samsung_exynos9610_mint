@@ -162,3 +162,15 @@ No hardware-driver defect is marked confirmed from source inspection alone. Cont
 - [ ] Physical Galaxy A50 boot and hardware regression testing.
 
 The successful CI artifact is named MintBeta-11.A12.OneUI4-Enforcing_A50.CI.zip; it is an Android 12 build. It must not be represented as an Android 17 image or a device-verified build.
+
+
+### HIGH — DTBO image is built but discarded before installation
+
+The successful CI log confirms that all six A50 Samsung overlays are compiled and arch/arm64/boot/dtbo_exynos.img is generated. However, build.sh BUILD_PACKAGE() only moves arch/arm64/boot/dtb_exynos.img into the ZIP as dtb.img. The AnyKernel installer then flashes only the DTB using flash_generic dtb; it never packages or flashes dtbo_exynos.img. As a result, changes made to the A50 board DTBO sources are not delivered by the generated ZIP, while the device continues using whatever DTBO image was already on the phone.
+
+This is a confirmed build/installer artifact-flow omission. Before repairing it, verify the A50 partition map, expected DTBO image format, board-revision selection and AnyKernel flash helper semantics. Do not blindly write a guessed partition name or replace the device's DTBO partition. Add a guarded DTBO package/flash path only after those checks and a dedicated artifact inspection test.
+
+### HIGH — One UI installer integration is hard-coded to vendor SDK 30
+
+File: tools/make/package/anykernel.sh. The One UI path applies Mint's vendor build.prop changes, init.mint.rc, fstab.sqzr, and Pageboost/RAM Plus init integration only when ro.vendor.build.version.sdk equals 30. Every other One UI vendor SDK falls into a message saying One UI 4 already has RAM Plus and skips those changes. This is not an Android 17 / One UI 9 integration path. The installer must be audited against the actual target vendor SDK, filesystem type (EROFS versus ext4), init rc locations, swap/pageboost services and current One UI RAM Plus behavior before applying modifications. Do not force legacy vendor edits onto a modern read-only vendor partition.
+
