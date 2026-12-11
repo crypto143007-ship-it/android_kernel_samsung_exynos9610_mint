@@ -930,9 +930,12 @@ int sm5713_fg_calculate_iocv(struct sm5713_fuelgauge_data *fuelgauge, bool is_vs
 	int i_max = 0, i_min = 0, i_sum = 0, lb_i_avg = 0, cb_i_avg = 0, cb_v_set = 0, cb_i_set = 0; /* lb_i_minmax_offset=0, */
 	int lb_i_p_v_min = 0, lb_i_n_v_max = 0, cb_i_p_v_min = 0, cb_i_n_v_max = 0;
 
-	int v_ret = 0, i_ret = 0, ret = 0;
+	int v_ret = 0, i_ret = 0, ret = 0, history_status = 0;
 
 	ret = sm5713_read_word(fuelgauge->i2c, SM5713_FG_REG_END_V_IDX);
+	if (ret < 0)
+		return ret;
+	history_status = ret;
 	pr_info("%s: iocv_status_read = addr : 0x%x , data : 0x%x\n", __func__, SM5713_FG_REG_END_V_IDX, ret);
 
 	/* init start */
@@ -948,9 +951,12 @@ int sm5713_fg_calculate_iocv(struct sm5713_fuelgauge_data *fuelgauge, bool is_vs
 /* init end */
 
 	/* lb get start */
-	roop_max = (ret & 0x000F);
-	if (roop_max > FG_INIT_B_LEN)
-		roop_max = FG_INIT_B_LEN;
+	roop_max = (history_status & 0x000F);
+	if (roop_max < 3 || roop_max > FG_INIT_B_LEN) {
+		pr_err("%s: invalid LB history count %d (status=0x%x)\n",
+			__func__, roop_max, history_status);
+		return -EINVAL;
+	}
 
 	roop_start = SM5713_FG_REG_START_LB_V;
 	for (i = roop_start; i < roop_start + roop_max; i++) {
@@ -958,7 +964,11 @@ int sm5713_fg_calculate_iocv(struct sm5713_fuelgauge_data *fuelgauge, bool is_vs
 			v_ret = sm5713_read_word(fuelgauge->i2c, i+0x10);
 		else
 			v_ret = sm5713_read_word(fuelgauge->i2c, i);
+		if (v_ret < 0)
+			return v_ret;
 		i_ret = sm5713_read_word(fuelgauge->i2c, i+0x20);
+		if (i_ret < 0)
+			return i_ret;
 
 		if ((i_ret&0x4000) == 0x4000) {
 			i_ret = -(i_ret&0x3FFF);
@@ -1096,7 +1106,11 @@ int sm5713_fg_calculate_iocv(struct sm5713_fuelgauge_data *fuelgauge, bool is_vs
 				v_ret = sm5713_read_word(fuelgauge->i2c, i+0x10);
 			else
 				v_ret = sm5713_read_word(fuelgauge->i2c, i);
+			if (v_ret < 0)
+				return v_ret;
 			i_ret = sm5713_read_word(fuelgauge->i2c, i+0x20);
+			if (i_ret < 0)
+				return i_ret;
 
 			if ((i_ret&0x4000) == 0x4000) {
 				i_ret = -(i_ret&0x3FFF);
@@ -1152,7 +1166,7 @@ int sm5713_fg_calculate_iocv(struct sm5713_fuelgauge_data *fuelgauge, bool is_vs
 		/* cb get end */
 
 		/* cb_vset start */
-		cb_last_index = (ret & 0x000F)-7; /*-6-1 */
+		cb_last_index = (history_status & 0x000F)-7; /*-6-1 */
 		if (cb_last_index < 0) {
 			cb_last_index = 5;
 		}
@@ -1463,15 +1477,24 @@ static bool sm5713_fg_reg_init(struct sm5713_fuelgauge_data *fuelgauge, bool is_
 	if (is_surge) {
 		value = ((fuelgauge->info.batt_ocv<<8)/125);
 	} else {
-		if ((sm5713_read_word(fuelgauge->i2c, SM5713_FG_REG_AUX_STAT) & 0x0002) ||
-			factory_mode) {
+		ret = sm5713_read_word(fuelgauge->i2c, SM5713_FG_REG_AUX_STAT);
+		if (ret < 0)
+			return false;
+		if ((ret & 0x0002) || factory_mode) {
 			value = sm5713_fg_calculate_iocv(fuelgauge, true);
+			if (value < 0)
+				return false;
 			ret = sm5713_read_word(fuelgauge->i2c, SM5713_FG_REG_USER_RESERV_1);
+			if (ret < 0)
+				return false;
 			ret &= ~JIG_CONNECTED;
 			ret |= JIG_CONNECTED;
 			sm5713_write_word(fuelgauge->i2c, SM5713_FG_REG_USER_RESERV_1, ret);
-		} else
+		} else {
 			value = sm5713_fg_calculate_iocv(fuelgauge, false);
+			if (value < 0)
+				return false;
+		}
 
 		if ((fuelgauge->info.volt_cal[0] & 0x0080) == 0x0080) {
 			value = value - (fuelgauge->info.volt_cal[0] & 0x007F);
@@ -1963,10 +1986,11 @@ static bool sm5713_fg_init(struct sm5713_fuelgauge_data *fuelgauge, bool is_surg
 	pr_info("%s: reserv_1 = 0x%x\n", __func__, ret);
 
 	if (sm5713_fg_check_reg_init_need(fuelgauge) || error_remain) {
-		if (sm5713_fg_reg_init(fuelgauge, is_surge))
-			pr_info("%s: boot time kernel init DONE!\n", __func__);
-		else
-			pr_info("%s: ERROR!! boot time kernel init ERROR!!\n", __func__);
+		if (!sm5713_fg_reg_init(fuelgauge, is_surge)) {
+			pr_err("%s: ERROR!! boot time kernel init ERROR!!\n", __func__);
+			return false;
+		}
+		pr_info("%s: boot time kernel init DONE!\n", __func__);
 	} else {
 		sm5713_write_word(fuelgauge->i2c, SM5713_FG_REG_MIX_RATE, fuelgauge->info.mix_value[0]);
 	}
