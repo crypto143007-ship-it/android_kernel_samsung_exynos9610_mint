@@ -502,3 +502,49 @@ No battery calibration, voltage/current limits, charge programming, or DT data w
 ### CI baseline
 
 Run #20 (`48833806987`) completed successfully on the documentation-only predecessor commit `7700992e877baace9067f7f2cf3c601f04c27f56`. It validates the existing permissive Android 12 build path, not the IOCV code change. A successful compile for commit `07a117e` is still pending.
+
+
+## SM5713 charger getter repair — errno propagation (2026-12-11)
+
+### Code repair committed
+
+Commit: `9e4ce4e5a291acd164c0bdd79151ae2ff198d61d`
+
+File: `drivers/battery_v2/sm5713_charger.c`
+
+Converted the nine identified charger getter paths to return status separately from the decoded property value:
+
+- `psy_chg_get_online()`
+- `psy_chg_get_status()`
+- `psy_chg_get_health()`
+- `psy_chg_get_charge_type()`
+- `psy_chg_get_present()`
+- `chg_get_input_current_limit()`
+- `chg_get_charging_current()`
+- `chg_get_topoff_current()`
+- `chg_get_regulation_voltage()`
+
+Each helper now checks the `sm5713_read_reg()` return value before using the output byte. Multi-register status reads stop at the first failed read. The property dispatcher returns the negative errno rather than publishing a fabricated or uninitialized measurement.
+
+The existing decoded-value logic, health debounce behavior, watchdog kick on successful health reads, status logging, current/voltage conversion formulas, and charge programming limits were preserved.
+
+No battery calibration, charging limits, voltage thresholds, or device-tree values were changed.
+
+### Validation status
+
+- [x] Run #21 completed successfully for the IOCV repair commit.
+- [x] Charger getter errno-propagation patch committed on `audit/mint-kernel-audit`.
+- [x] Nine getter helper bodies checked for explicit negative-return handling.
+- [ ] Static repair guards and full Android 12 compile for charger getter commit.
+- [ ] Injected I2C failure tests for each getter and multi-register status read.
+- [ ] Audit all remaining SM5713 charger read/write call sites, including setters, IRQ/work paths, register dumps, and probe.
+- [ ] Repair charger probe/remove lifecycle with acquisition tracking and reverse-order cleanup.
+- [ ] Repair fuel-gauge probe/remove lifecycle and MFD cleanup.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+- [ ] Physical A50 charging, OTG, fuel-gauge, and thermal regression tests remain mandatory.
+
+### Next repair sequence
+
+1. Add focused static guards for all nine getter paths and the dispatcher errno returns.
+2. Trigger the audit-branch GitHub Actions build and inspect the actual commit SHA used by the run.
+3. Continue the charger lifecycle repair only after the getter commit builds successfully.
