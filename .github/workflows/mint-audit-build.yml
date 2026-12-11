@@ -1,0 +1,68 @@
+name: Mint Audit - Static Checks and A50 Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "audit/**"
+
+permissions:
+  contents: read
+
+jobs:
+  audit-and-build:
+    name: Static audit and enforcing OneUI build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout audit branch
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build and audit dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y             bc bzip2 git jq lib32stdc++6 libc6-dev-i386             libelf-dev libncurses5 p7zip-full python3             python-is-python3 shellcheck
+
+      - name: Validate build script syntax
+        run: |
+          bash -n build.sh
+          shellcheck -S error build.sh
+
+      - name: Guard repaired build behavior
+        run: |
+          set -eu
+          grep -Fq 'set -Ee -o pipefail' build.sh
+          grep -Fq 'kernel_cmdline="loop.max_part=7"' build.sh
+          grep -Fq 'kernel_cmdline="androidboot.selinux=permissive $kernel_cmdline"' build.sh
+          grep -Fq 'sed -i' build.sh
+          grep -Fq 'ramdisk_stage/fstab.exynos9610' build.sh
+          if grep -Fq 'androidboot.selinux=permissive loop.max_part=7' build.sh; then
+            echo "Unconditional permissive SELinux argument remains"
+            exit 1
+          fi
+          if grep -Fq 'TOP/tools/make/ramdisk/fstab.exynos9610' build.sh; then
+            echo "AOSP build still edits the tracked source ramdisk"
+            exit 1
+          fi
+          test -f arch/arm64/configs/exynos9610-a50_core_defconfig
+          test -f arch/arm64/configs/exynos9610-a50_default_defconfig
+          test -f Documentation/device-db/a50.sh
+          git diff --check
+
+      - name: Build enforcing OneUI Android 12 kernel
+        run: |
+          ./build.sh --automated --device a50 --variant oneui --android 12
+
+      - name: Upload kernel image and package
+        uses: actions/upload-artifact@v4
+        with:
+          name: mint-a50-audit-enforcing-oneui12
+          path: |
+            out/boot.img
+            out/*.zip
+            .config
+          if-no-files-found: error
+          retention-days: 14
