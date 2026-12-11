@@ -659,8 +659,16 @@ static ssize_t night_mode_store(struct device *dev,
 		unsigned int max = mdnie->tune->night_info->max_h - 1;
 
 		level %= 102;
-		if (level > max)
-			level = min_t(unsigned int, max, (level - max - 1) * (max + 1) / (101 - max));
+		if (level > max) {
+			/*
+			 * Adaptive: index = 11 + step, CCT ~= 6500K - step * 69K
+			 * (framework logs step 36 = 4000K). This table runs from
+			 * 6750K in 250K steps, so level = (6750 - CCT) / 250.
+			 */
+			unsigned int step = level - (max + 1);
+
+			level = min_t(unsigned int, max, (250 + step * 69 + 125) / 250);
+		}
 	}
 
 	mutex_lock(&mdnie->lock);
