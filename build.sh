@@ -67,7 +67,7 @@ BUILD_KERNEL_BRANCH="${GITHUB_REF##*/}"
 BUILD_KERNEL_KSU=false
 BUILD_KERNEL_CI=false
 BUILD_KERNEL_DIRTY=false
-BUILD_KERNEL_PERMISSIVE=false
+BUILD_KERNEL_PERMISSIVE=true
 
 # Script commands
 script_echo() { echo "  $1"; }
@@ -352,8 +352,8 @@ show_usage() {
 	script_echo "-k, --kernelsu            Pre-root the kernel with KernelSU."
 	script_echo "                          Not available for 'recovery' variant."
 	script_echo "-n, --no-clean            Do not clean up before build."
-	script_echo "-e, --enforcing           Build kernel with SELinux enforcing (default)."
-	script_echo "-p, --permissive          Build kernel with SELinux fully permissive. NOT RECOMMENDED!"
+	script_echo "-e, --enforcing           Override the default permissive SELinux build mode."
+	script_echo "-p, --permissive          Build kernel with SELinux permissive (default for A50 development)."
 	script_echo " "
 	script_echo "-h, --help                Show this message."
 	script_echo " "
