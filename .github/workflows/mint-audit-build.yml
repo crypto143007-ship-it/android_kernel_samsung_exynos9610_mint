@@ -36,6 +36,7 @@ jobs:
           set -eu
           grep -Fq 'set -Ee -o pipefail' build.sh
           grep -Fq '11|12)' build.sh
+          grep -Fq -- '-e|--enforcing)' build.sh
           grep -Fq 'Supported Android platforms: 11 and 12.' build.sh
           test ! -L toolchain
           grep -Fq 'kernel_cmdline="loop.max_part=7"' build.sh
