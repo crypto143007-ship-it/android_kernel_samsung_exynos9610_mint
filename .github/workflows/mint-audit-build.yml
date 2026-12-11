@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   audit-and-build:
-    name: Static audit and enforcing OneUI build
+    name: Static audit and permissive OneUI build
     runs-on: ubuntu-22.04
     timeout-minutes: 90
 
@@ -35,6 +35,8 @@ jobs:
         run: |
           set -eu
           grep -Fq 'set -Ee -o pipefail' build.sh
+          grep -Fq 'BUILD_KERNEL_PERMISSIVE=true' build.sh
+          grep -Fq 'CONFIG_ALWAYS_PERMIT=y' kernel/configs/mint_selinux-permissive.config
           grep -Fq '11|12)' build.sh
           grep -Fq -- '-e|--enforcing)' build.sh
           grep -Fq 'Supported Android platforms: 11 and 12.' build.sh
@@ -78,14 +80,14 @@ jobs:
           grep -q '/product' "$TOP/tools/make/ramdisk/fstab.exynos9610"
           rm -rf "$testdir"
 
-      - name: Build enforcing OneUI Android 12 kernel
+      - name: Build permissive OneUI Android 12 kernel
         run: |
-          ./build.sh --automated --device a50 --variant oneui --android 12 -e
+          ./build.sh --automated --device a50 --variant oneui --android 12 -p
 
       - name: Upload kernel image and package
         uses: actions/upload-artifact@v4
         with:
-          name: mint-a50-audit-enforcing-oneui12
+          name: mint-a50-audit-permissive-oneui12
           path: |
             out/boot.img
             out/*.zip
