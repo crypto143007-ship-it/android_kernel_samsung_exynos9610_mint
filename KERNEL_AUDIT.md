@@ -1,0 +1,86 @@
+# Mint Kernel Audit and Repair Log
+
+## Scope
+
+- Repository: `crypto143007-ship-it/android_kernel_samsung_exynos9610_mint`
+- Audit branch: `audit/mint-kernel-audit`
+- Protected baseline: `ultimate-a50` (left unchanged)
+- Device: Samsung Galaxy A50 (a50), Exynos 9610
+- Source baseline observed: Linux 4.14.357-openela
+- Upstream lineage: FreshROMs / Mint kernel
+- Audit started: 2026-12-11
+
+All repairs in this log are isolated to the audit branch. No pull request is being created.
+
+## Confirmed findings and repairs
+
+### FIXED — SELinux boot argument was always permissive (critical)
+
+**File:** `build.sh`, `BUILD_IMAGE()`
+
+The boot image command line unconditionally contained
+`androidboot.selinux=permissive`, including builds that did not request the
+permissive option. This defeated the intended enforcing/permissive build split.
+
+**Repair:** Build the command line with `loop.max_part=7` by default and append
+`androidboot.selinux=permissive` only when `--permissive` is selected.
+The default build no longer injects a permissive SELinux boot argument.
+
+### FIXED — AOSP fstab edit happened after ramdisk creation (high)
+
+**File:** `build.sh`, `BUILD_RAMDISK()` / `BUILD_PACKAGE()`
+
+The AOSP-specific `sed` operation ran in `BUILD_PACKAGE()`, after
+`BUILD_RAMDISK()` had already created the cpio archive. It therefore did not
+change the fstab stored in the boot ramdisk. The operation was also duplicated
+and modified the tracked source ramdisk in-place.
+
+**Repair:** Copy the source ramdisk into the build temporary directory, apply
+the AOSP product-line removal to the staged fstab before creating the cpio
+archive, and leave the tracked source ramdisk unchanged. Removed the late,
+duplicated edit.
+
+### FIXED — Pipeline failures could be hidden (high)
+
+**File:** `build.sh`
+
+Build and packaging commands pipe output through `sed`. Without pipeline
+failure handling, the pipeline could report the status of `sed` rather than
+the failed build command.
+
+**Repair:** Enable Bash `errexit` and `pipefail` in the build script so failed
+commands and failed pipeline elements stop the build instead of proceeding to
+packaging.
+
+## Validation status
+
+- [x] Repository write access verified.
+- [x] Isolated audit branch created from `ultimate-a50`.
+- [x] Static patch-context assertions passed for all three repairs.
+- [ ] Bash syntax validation in GitHub Actions.
+- [ ] Enforcing OneUI kernel build and boot-image packaging.
+- [ ] Permissive build verification.
+- [ ] AOSP ramdisk archive inspection.
+- [ ] Device boot and hardware validation on a physical Galaxy A50.
+
+A successful source edit is not evidence of a successful kernel build or a
+bootable image. Do not mark those pending checks complete until their workflow
+logs or device test results are available.
+
+## Next audit areas
+
+1. Build-system and toolchain reproducibility, dependency checks, and artifact integrity.
+2. Exynos9610 device tree, DTB/DTBO packaging, boot header and offsets.
+3. Samsung clock, power-domain, regulator, PMIC, thermal, battery and charging paths.
+4. Display, camera, audio, USB/MTP, Wi-Fi/Bluetooth and modem integration.
+5. Memory management, zRAM, LMK/PSI, scheduler, CPU/GPU frequency and thermal safety.
+6. KernelSU submodule and configuration compatibility.
+7. Static analysis, compiler warnings, config validation and regression testing.
+
+## Change policy
+
+- Do not modify `ultimate-a50` or any `main` branch.
+- Do not open a pull request.
+- Do not force-push, rewrite history, or delete existing branches.
+- Preserve the existing Mint source and device support.
+- Keep this report updated as findings are confirmed, repaired, and tested.
