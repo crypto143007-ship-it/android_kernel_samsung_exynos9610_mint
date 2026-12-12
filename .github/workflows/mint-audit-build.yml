@@ -261,7 +261,7 @@ jobs:
 
           source = Path("drivers/battery_v2/sm5713_fuelgauge.c").read_text()
           start = source.index("int sm5713_fg_calculate_iocv(")
-          end = source.index("\\n}", start)
+          end = source.index("\n}", start)
           function = source[start:end]
 
           for buffer in ("lb_v_buffer", "lb_i_buffer", "cb_v_buffer", "cb_i_buffer"):
