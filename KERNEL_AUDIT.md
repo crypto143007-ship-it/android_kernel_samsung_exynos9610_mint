@@ -868,3 +868,66 @@ defaults are changed.
 
 No default-branch commit, pull request, force push, charging-limit change,
 DTBO write, or SELinux-default change was made.
+
+
+## Run #35 — MUIC/fuel-gauge I2C repair CI and artifact verification
+
+GitHub Actions run `48949838651` (#35) completed successfully on
+`audit/mint-kernel-audit`, commit
+`c8be6abbeddb0f6a31e4182992d63d9af9d50bbd`.
+
+All 12 job steps passed, including the MUIC/fuel-gauge I2C error-propagation
+guard, Android 12 kernel compilation, and artifact upload.
+
+Artifact `mint-a50-audit-permissive-oneui12`, ID `16606886071`, was
+downloaded and independently verified:
+- Outer artifact size: 41,264,860 bytes.
+- Outer artifact SHA-256:
+  `0106b0abcbfba3e8be6f34c99547a6774efe601bdeda8f6ff1b3c20166957c72`.
+- Outer ZIP integrity test passed.
+- Kernel installer ZIP:
+  `MintBeta-35.A12.OneUI4-Permissive_A50.CI.zip`, 22,212,179 bytes,
+  SHA-256 `5df002e8f9720a4087d8ae4a793a490bd4571375b92a9392b7e0891e3966d797`.
+- Inner installer ZIP integrity test passed. It contains the kernel Image,
+  DTB, AnyKernel installer, and One UI/AOSP ramdisk payloads.
+- Boot image: 44,333,056 bytes, recognized as Android boot image with
+  2048-byte page size and permissive SELinux command line.
+- Boot image SHA-256:
+  `35e2fd6123ef9db77ba4a1135d6fd4432145b46d38e506703ef633a36ddbb2cb`.
+
+These checks establish archive integrity and image format, not device
+bootability or runtime reliability.
+
+### Run #35 compiler findings
+
+The compiler emitted defconfig override warnings for KNOX_NCM, DEBUG_KERNEL,
+and ALWAYS_PERMIT, plus a MODPOST warning reporting two section mismatches.
+The normal build log does not identify the mismatched symbols. The build
+completed and produced the boot image, but the mismatches remain unresolved.
+
+### Run #36 diagnostic gate
+
+The next audit-only workflow revision adds:
+- A complete source-line inventory of SM5713 I2C helper references under
+  `drivers/` and `include/`, to support manual caller-by-caller review.
+- `CONFIG_DEBUG_SECTION_MISMATCH=y` appended only to the CI workspace's
+  One UI config fragment before the diagnostic build. This does not modify
+  the committed kernel configuration.
+- Android 12 compilation with MODPOST diagnostics enabled.
+
+The next review must identify both mismatch symbols and classify each
+SM5713 I2C caller as critical (probe, initialization, measurement, IRQ,
+state transition) or best-effort (debug/telemetry), checking that negative
+errno values are never treated as register data or silently discarded.
+
+### Remaining validation
+
+- [ ] Run #36 diagnostic compilation and identify both section mismatches.
+- [ ] Manually inspect every inventoried SM5713 I2C caller and repair only
+  confirmed error-handling defects.
+- [ ] Add regression guards for confirmed caller defects.
+- [ ] Probe-failure injection and physical Galaxy A50 regression testing.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+No default-branch commit, pull request, force push, charging-limit change,
+DTBO write, or SELinux-default change was made.
