@@ -594,3 +594,77 @@ Both commits are on `audit/mint-kernel-audit`; the branch head was verified as
 The latest observed successful CI result is Run #25 for the earlier commit
 `830bdd2775b360b127dda528c466f8ae7a995303`; it does not validate these
 lifecycle changes. No default-branch commit or pull request was created.
+
+
+## SM5713 charger lifecycle validation — Run #26 (2026-12-12)
+
+### CI result — exact commit verified
+
+GitHub Actions run `48938400727` (workflow run number 26) completed with
+conclusion `success` on commit
+`9278bb543ec37ba3908e25a50cca25353b90aae4` on
+`audit/mint-kernel-audit`.
+
+All job steps passed, including:
+
+- Shell syntax and ShellCheck error-level validation.
+- Existing build regression guards.
+- SM5713 charger lifecycle ownership and teardown-order guard.
+- AOSP ramdisk staging test.
+- Permissive One UI Android 12 kernel compilation.
+- Boot image and AnyKernel ZIP packaging.
+- Artifact upload.
+
+Artifact: `mint-a50-audit-permissive-oneui12`
+Artifact ID: `16601950770`
+SHA-256: `ab7dd4fb6b00a6dc37d852b27cf9de176eefd0855ebe39e2a130fd57a45605c9`
+
+The compiler reported two MODPOST section-mismatch warnings. They did not
+fail this build, but their symbols and call paths remain an independent
+follow-up audit item. This is an Android 12 build only; it does not validate
+Android 17 / One UI 9 compatibility or physical-device bootability.
+
+### SM5713 fuel-gauge lifecycle repair — implementation committed
+
+The charger CI gate passed, so the next staged repair was applied to
+`drivers/battery_v2/sm5713_fuelgauge.c` and
+`drivers/battery_v2/include/fuelgauge/sm5713_fuelgauge.h`.
+
+Implementation commits:
+
+- `41e3fc4f679adb5410f2e3ccfc866186910a383b` — add fuel-gauge resource
+  ownership fields.
+- `ec683d6c345a0a06eaa81054b41e2e12177bcb6e` — add common resource release,
+  power-supply error-pointer handling, and tracked IRQ/work/wake-lock/debugfs
+  cleanup.
+- `ac8897814725c509d8d186f3cc115a9873034dcd` — release the allocated
+  battery-age platform data on error and remove paths.
+
+The implementation now tracks the fuel-alert IRQ, JIG IRQ, delayed work,
+wake-lock initialization, and debugfs dentry. A shared release routine
+removes debugfs, synchronizes and frees acquired IRQs, cancels delayed work,
+unregisters the power supply, and destroys only an initialized wake lock.
+The JIG IRQ is requested only once across fuel-gauge reinitialization instead
+of being requested again after resets. The power-supply registration path
+uses `IS_ERR_OR_NULL()` and propagates `PTR_ERR()`.
+
+No charging limits, fuel-gauge calibration tables, voltage thresholds, or
+battery device-tree values were changed.
+
+### Fuel-gauge validation status
+
+- [x] Source and header changes committed to the isolated audit branch.
+- [x] Static lifecycle guard added to the audit workflow.
+- [ ] GitHub Actions validation and Android 12 compile for the fuel-gauge
+  lifecycle changes (Run #30 pending at this documentation update).
+- [ ] Probe-failure injection for each acquisition boundary.
+- [ ] Runtime IRQ/work cancellation and remove/reprobe validation.
+- [ ] Physical A50 fuel-gauge, charging, OTG, and thermal regression tests.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+### Next audit sequence
+
+After Run #30, inspect the exact commit SHA, every static guard, compiler
+output, and uploaded artifact. If it passes, continue with the SM5713 MFD
+core's dummy-I2C-client, IRQ descriptor, GPIO, and IRQ-init unwind paths.
+Do not change charging behavior or make an unverified DTBO/partition change.
