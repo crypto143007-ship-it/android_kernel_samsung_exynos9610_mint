@@ -1184,3 +1184,117 @@ limits, fuel-gauge calibration, or thermal policy in this audit.
 No protected baseline or default branch changes, pull request, force push,
 DTB/DTBO modification, DTBO partition write, charging-setting change, or
 SELinux-default change is authorized or performed by this audit.
+
+
+## Run #42 — successful build, SFR lifetime and artifact re-audit (2026-12-12)
+
+### GitHub Actions result
+
+Run #42 (48988328015) completed with conclusion `success` on
+`audit/mint-kernel-audit`, commit
+`1d764dfebb06531c5a6fefe16c5bd578b7f99f10`. All 17 substantive workflow
+steps passed, including the SFR lifetime guard, Android 12 / One UI build,
+resolved configuration export, and artifact upload.
+
+### Fresh artifact verification
+
+Artifact `mint-a50-audit-permissive-oneui12`, ID `16623386094`, was
+downloaded. GitHub's published outer SHA-256 digest
+`ef28370a8fd43a18e91625c07e481bd788ef526dfe90eff4add1916201133bc9`
+matches the independently calculated digest of the downloaded ZIP. The ZIP
+passes `unzip -t` and contains the installer, `boot.img`, `kernel.config`,
+`kernel-config-summary.txt`, and `SHA256SUMS`.
+
+The corrected checksum manifest now uses paths relative to the extracted
+artifact root. All three manifest entries independently pass `sha256sum -c`:
+
+- `boot.img`: `4eccab3d9246901f060ea0f030097cdacbc07b1b8a9601829950a39818f13fc9`
+- `MintBeta-42.A12.OneUI4-Permissive_A50.CI.zip`:
+  `ec36c47516aab79dcb6850dee22ed8906e671f59680d1dc1b2318a2090b01788`
+- `kernel.config`:
+  `a71013c50753f1f9ee753167c5d3e8ade1551bd6c908aebff293e0f3be0fe1b3`
+
+The outer artifact digest and the three inner file hashes are distinct
+integrity checks. The checksum-manifest path defect is closed.
+
+### Resolved configuration and boot header
+
+The fresh `kernel.config` retains all 12 required settings: ARM64, Exynos,
+Exynos9, Exynos9610 ACPM, Samsung battery V2, SM5713 charger, SM5713 MUIC,
+ZRAM, LZ4, SELinux, ALWAYS_PERMIT, and DEBUG_SECTION_MISMATCH. Additional
+confirmed values include `CONFIG_KNOX_NCM=y`, `CONFIG_DEBUG_KERNEL=y`,
+and `# CONFIG_ALWAYS_ENFORCE is not set`.
+
+The boot image begins with `ANDROID!`, reports a 2048-byte page size,
+42,823,696-byte kernel payload, 1,504,768-byte ramdisk, board identifier
+`SRPRL05B007KU`, and command line
+`androidboot.selinux=permissive loop.max_part=7`. These are format and
+metadata checks only; they do not establish successful boot on an A50.
+
+### SFR lifetime correction — build validated
+
+The Run #42 guard confirms `cmucal_get_sfr_node()` is `__init`, its
+GPL export is absent, and the header declaration matches. All three
+Exynos9610 SFR tables remain `__initdata`. The complete build reached
+`MODPOST vmlinux.o` and `MODPOST 0 modules`; the SFR lifetime guard passed.
+This validates the in-tree Android 12 build path. Removing the export is an
+intentional API change for out-of-tree consumers; do not re-export a function
+that returns pointers to reclaimed init memory.
+
+### Device-tree warning inventory — still open
+
+The Run #42 build log still contains DTC warnings. The three distinct
+`reg_format` cases are:
+
+- Camera overlay `sensor3-ch-mode0`: 64-byte `reg` payload interpreted
+  using inherited `#address-cells = 2` and `#size-cells = 1`, while the
+  sensor-mode entries are pairs of 32-bit address/size cells.
+- Touchscreen I2C overlay node `tc3xxk@20`: 4-byte `reg` payload under
+  inherited 2/1 cell interpretation.
+- SPI touchscreen overlay node `etspi-spi@0`: 4-byte `reg` payload under
+  inherited 2/1 cell interpretation.
+
+The overlay log also reports `avoid_default_addr_size` for the camera,
+I2C, and SPI fragments. This is evidence of inherited/default cell
+assumptions, not proof that the runtime overlay target bus uses those cell
+widths. The `unit_address_vs_reg` warnings include many reserved-memory,
+debug-snapshot, coresight, and overlay nodes; the raw count is inflated by
+repeated DTB/DTBO compilations and must not be treated as a count of unique
+defects.
+
+No DTB/DTBO source, overlay target, charger node, or flashing behavior was
+changed. Before any source repair, identify the exact overlay source files,
+their target labels, and the target controller's declared cell widths. A
+warning-only cleanup must not alter bus addresses, camera sensor mode
+registers, touchscreen addressing, or charging behavior.
+
+### SM5713 IOCV history guard — Run #43
+
+Manual inspection confirms `sm5713_fg_calculate_iocv()` extracts the lower
+history count from `history_status`, rejects counts below 3 or above
+`FG_INIT_B_LEN` with `-EINVAL`, and performs the history loop only after
+the bounds check. Four local buffers are sized to `FG_INIT_B_LEN + 1`.
+
+Run #43 adds a CI source-regression guard for the four buffer dimensions,
+both count bounds, fail-closed return, and validation-before-loop ordering.
+This is a static source guard, not runtime fault injection or a physical
+fuel-gauge test. No calibration or charging values are changed.
+
+### Updated acceptance gates
+
+- [x] Run #42 successful workflow and all substantive steps.
+- [x] Corrected checksum manifest verified against fresh artifact.
+- [x] Outer artifact digest independently matched.
+- [x] All three inner manifest checksums independently matched.
+- [x] Resolved configuration independently inspected.
+- [x] Boot image format and metadata inspected.
+- [x] SFR lifetime guard and MODPOST build passed.
+- [x] IOCV history bounds manually inspected; CI regression guard added for Run #43.
+- [ ] Identify exact DTS/overlay source files and target bus cell widths for the three `reg_format` cases.
+- [ ] Complete manual SM5713 I2C caller/error-path review and runtime testing.
+- [ ] Physical Galaxy A50 boot/runtime validation remains outstanding.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+No default/protected branch changes, pull request, force push, DTB/DTBO
+modification, DTBO partition write, charging-setting change, or SELinux
+default change was performed or authorized.
