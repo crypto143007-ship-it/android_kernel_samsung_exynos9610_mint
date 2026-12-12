@@ -314,6 +314,32 @@ jobs:
               print(f"{symbol}: {count} matching source lines")
           PY
 
+
+      - name: Guard MODPOST init-section lifetime fixes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          cmucal = Path("drivers/soc/samsung/cal-if/cmucal.c").read_text()
+          ra = Path("drivers/soc/samsung/cal-if/ra.c").read_text()
+          ra_header = Path("drivers/soc/samsung/cal-if/ra.h").read_text()
+          vclk = Path("drivers/soc/samsung/cal-if/vclk.c").read_text()
+
+          assert "void *cmucal_get_sfr_node(unsigned int id)" in cmucal
+          assert "void * __init cmucal_get_sfr_node" not in cmucal
+          assert "EXPORT_SYMBOL_GPL(cmucal_get_sfr_node);" in cmucal
+
+          assert "int __init ra_init(void)" in ra
+          assert "EXPORT_SYMBOL_GPL(ra_init);" not in ra
+          assert "extern int ra_init(void);" in ra_header
+          init_start = vclk.index("int __init vclk_initialize(void)")
+          init_end = vclk.index("\n}", init_start)
+          assert "ra_init();" in vclk[init_start:init_end]
+          assert "int __init vclk_initialize(void)" in vclk
+
+          print("MODPOST init-section lifetime and in-tree caller guards passed")
+          PY
+
       - name: Test AOSP ramdisk fstab staging
         run: |
           set -euo pipefail

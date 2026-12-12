@@ -931,3 +931,73 @@ errno values are never treated as register data or silently discarded.
 
 No default-branch commit, pull request, force push, charging-limit change,
 DTBO write, or SELinux-default change was made.
+
+
+## MODPOST section-mismatch repair — Run #38 diagnosis and follow-up
+
+### Diagnostic baseline — Run #38
+
+GitHub Actions run #38 completed successfully on audit branch
+`audit/mint-kernel-audit`, commit `e695134e2307a989fcf399d78be276fdac3a9d21`.
+The diagnostic Android 12 build exposed two MODPOST section/lifetime
+mismatches. The source inventory attributed them to the exported symbols
+`cmucal_get_sfr_node` and `ra_init`.
+
+### Confirmed lifetime analysis
+
+**`drivers/soc/samsung/cal-if/cmucal.c` — `cmucal_get_sfr_node`**
+
+The function was marked `__init` while also exported with
+`EXPORT_SYMBOL_GPL`. Its in-tree call sites are in the clock/RA
+initialization path. The export advertises a callable symbol beyond init,
+so the function's init-only lifetime is inconsistent with the exported
+interface.
+
+**Repair:** remove `__init` from `cmucal_get_sfr_node()` and retain its
+GPL export. This preserves the exported API and makes the implementation
+resident for the lifetime implied by that export.
+
+**`drivers/soc/samsung/cal-if/ra.c` — `ra_init`**
+
+The function is marked `__init`, and its only identified in-tree caller is
+`ra_init()` from `vclk_initialize()`, which is also marked `__init`.
+The function performs one-time address mapping and clock-register setup.
+Keeping it init-only is appropriate; making it resident would risk exposing
+references to other init-only routines/data.
+
+**Repair:** retain `__init` on `ra_init()` and remove
+`EXPORT_SYMBOL_GPL(ra_init)`. The in-tree declaration in `ra.h` remains
+for the init-time caller. This intentionally removes the external-module
+export of `ra_init`; the repository source inventory found no other
+in-tree consumer. Any out-of-tree module that depended on this undocumented
+init-only export would need to stop using it. Do not restore the export
+without a reviewed non-init API/lifetime design.
+
+### Regression guards and validation
+
+The audit workflow now checks that:
+- `cmucal_get_sfr_node()` is non-init and remains GPL-exported.
+- `ra_init()` remains init-only and is no longer exported.
+- `ra.h` retains the in-tree declaration.
+- `vclk_initialize()` remains init-only and is the in-tree caller.
+
+No clock rates, PLL programming, SFR mappings, device-tree values, charging
+behavior, DTBO handling, or SELinux defaults are changed by this repair.
+
+### Run #39 validation gate
+
+- [x] Confirmed Run #38 diagnostic baseline and source causes.
+- [x] Applied the two distinct section-lifetime repairs on the audit branch.
+- [x] Added CI source guards for both repairs and the init-only caller.
+- [x] Updated this audit log.
+- [ ] Run #39 static guards and Android 12 diagnostic compilation.
+- [ ] Confirm both prior MODPOST section-mismatch warnings are absent.
+- [ ] Review any new compiler/MODPOST warnings rather than assuming the
+  original two were the only issues.
+- [ ] Inspect the generated artifact and checksums if the build succeeds.
+- [ ] Physical Galaxy A50 boot and runtime validation remain outstanding.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+This source repair is not considered build-validated until the fresh Actions
+run completes successfully and its MODPOST output is checked. No default
+branch was modified, no pull request was opened, and no force push was used.
