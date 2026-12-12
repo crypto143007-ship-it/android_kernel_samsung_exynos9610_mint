@@ -1142,16 +1142,7 @@ static void sm5713_charger_release_resources(struct sm5713_charger_data *charger
 		charger->attrs_created = false;
 	}
 
-	if (charger->psy_otg && !IS_ERR(charger->psy_otg)) {
-		power_supply_unregister(charger->psy_otg);
-		charger->psy_otg = NULL;
-	}
-	if (charger->psy_chg && !IS_ERR(charger->psy_chg)) {
-		power_supply_unregister(charger->psy_chg);
-		charger->psy_chg = NULL;
-	}
-
-	/* free_irq() synchronizes with an in-flight handler before state is freed. */
+	/* free_irq() synchronizes with handlers before their state is dismantled. */
 	if (charger->aicl_irq_requested) {
 		free_irq(charger->irq_aicl, charger);
 		charger->aicl_irq_requested = false;
@@ -1173,6 +1164,17 @@ static void sm5713_charger_release_resources(struct sm5713_charger_data *charger
 
 	if (charger->aicl_work_initialized)
 		cancel_delayed_work_sync(&charger->aicl_work);
+
+	/* All IRQ and work users are now quiesced; unregister supplies last. */
+	if (charger->psy_otg && !IS_ERR(charger->psy_otg)) {
+		power_supply_unregister(charger->psy_otg);
+		charger->psy_otg = NULL;
+	}
+	if (charger->psy_chg && !IS_ERR(charger->psy_chg)) {
+		power_supply_unregister(charger->psy_chg);
+		charger->psy_chg = NULL;
+	}
+
 	if (charger->aicl_wake_lock_initialized) {
 		wake_lock_destroy(&charger->aicl_wake_lock);
 		charger->aicl_wake_lock_initialized = false;
