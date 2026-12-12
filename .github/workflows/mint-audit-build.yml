@@ -254,6 +254,39 @@ jobs:
           print("SM5713 MUIC and fuel-gauge I2C error-propagation guards passed")
           PY
 
+      - name: Inventory SM5713 I2C callers for manual error-path audit
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          needles = (
+              "sm5713_i2c_read_byte",
+              "sm5713_i2c_write_byte",
+              "sm5713_get_device_id",
+              "sm5713_read_word",
+              "sm5713_write_word",
+              "sm5713_read_reg",
+              "sm5713_write_reg",
+              "sm5713_bulk_read",
+              "sm5713_bulk_write",
+          )
+          roots = (Path("drivers"), Path("include"))
+          count = 0
+          for root in roots:
+              for path in root.rglob("*"):
+                  if not path.is_file() or path.suffix not in (".c", ".h"):
+                      continue
+                  try:
+                      lines = path.read_text(errors="replace").splitlines()
+                  except OSError:
+                      continue
+                  for number, line in enumerate(lines, 1):
+                      if any(name in line for name in needles):
+                          print(f"{path}:{number}: {line.strip()}")
+                          count += 1
+          print(f"SM5713 I2C symbol inventory: {count} matching source lines")
+          PY
+
       - name: Test AOSP ramdisk fstab staging
         run: |
           set -euo pipefail
@@ -276,7 +309,12 @@ jobs:
           grep -q '/product' "$TOP/tools/make/ramdisk/fstab.exynos9610"
           rm -rf "$testdir"
 
-      - name: Build permissive OneUI Android 12 kernel
+      - name: Enable MODPOST section-mismatch diagnostics (CI workspace only)
+        run: |
+          printf '\n# Run-specific diagnostics; not committed to the kernel config\nCONFIG_DEBUG_SECTION_MISMATCH=y\n' >> kernel/configs/mint_variant_oneui.config
+          grep -n '^CONFIG_DEBUG_SECTION_MISMATCH=' kernel/configs/mint_variant_oneui.config
+
+      - name: Build permissive OneUI Android 12 kernel with MODPOST diagnostics
         run: |
           ./build.sh --automated --device a50 --variant oneui --android 12 -p
 
