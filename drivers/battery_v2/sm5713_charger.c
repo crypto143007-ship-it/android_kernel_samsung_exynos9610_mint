@@ -338,6 +338,14 @@ create_attrs_failed:
 	return rc;
 }
 
+static void sm5713_chg_remove_attrs(struct device *dev)
+{
+	unsigned long i;
+
+	for (i = 0; i < ARRAY_SIZE(sm5713_charger_attrs); i++)
+		device_remove_file(dev, &sm5713_charger_attrs[i]);
+}
+
 ssize_t sm5713_chg_show_attrs(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	const ptrdiff_t offset = attr - sm5713_charger_attrs;
@@ -936,7 +944,13 @@ static irqreturn_t chg_aicl_isr(int irq, void *data)
 static void sm5713_charger_enable_aicl_irq(struct sm5713_charger_data *charger)
 {
 	int ret;
-	u8 reg_data;
+	u8 reg_data = 0;
+
+	mutex_lock(&charger->charger_mutex);
+	if (charger->aicl_irq_requested) {
+		mutex_unlock(&charger->charger_mutex);
+		return;
+	}
 
 	ret = request_threaded_irq(charger->irq_aicl, NULL,
 			chg_aicl_isr, 0, "aicl-irq", charger);
@@ -945,10 +959,15 @@ static void sm5713_charger_enable_aicl_irq(struct sm5713_charger_data *charger)
 		dev_err(charger->dev, "%s: fail to request aicl-irq:%d (ret=%d)\n",
 					__func__, charger->irq_aicl, ret);
 	} else {
+		charger->aicl_irq_requested = true;
 		charger->irq_aicl_enabled = 1;
-		sm5713_read_reg(charger->i2c, SM5713_CHG_REG_INTMSK2, &reg_data);
-		pr_info("%s: enable aicl : 0x%x\n", __func__, reg_data);
+		ret = sm5713_read_reg(charger->i2c, SM5713_CHG_REG_INTMSK2, &reg_data);
+		if (ret < 0)
+			dev_err(charger->dev, "%s: failed to read INTMSK2: %d\n", __func__, ret);
+		else
+			pr_info("%s: enable aicl : 0x%x\n", __func__, reg_data);
 	}
+	mutex_unlock(&charger->charger_mutex);
 }
 
 static irqreturn_t chg_done_isr(int irq, void *data)
@@ -1104,6 +1123,67 @@ static const struct power_supply_desc otg_power_supply_desc = {
 	.num_properties	= ARRAY_SIZE(sm5713_otg_props),
 };
 
+#define SM5713_CHG_IRQ_REQ_VBUSPOK	(1UL << 0)
+#define SM5713_CHG_IRQ_REQ_DONE		(1UL << 1)
+#define SM5713_CHG_IRQ_REQ_VSYSOVP	(1UL << 2)
+#define SM5713_CHG_IRQ_REQ_VBUSSHORT	(1UL << 3)
+#define SM5713_CHG_IRQ_REQ_VBUSUVLO	(1UL << 4)
+#define SM5713_CHG_IRQ_REQ_OTGFAIL	(1UL << 5)
+
+static void sm5713_charger_release_resources(struct sm5713_charger_data *charger)
+{
+	if (!charger)
+		return;
+
+	/* Stop userspace entry points before dismantling IRQ/work state. */
+	if (charger->attrs_created && charger->psy_chg &&
+	    !IS_ERR(charger->psy_chg)) {
+		sm5713_chg_remove_attrs(&charger->psy_chg->dev);
+		charger->attrs_created = false;
+	}
+
+	if (charger->psy_otg && !IS_ERR(charger->psy_otg)) {
+		power_supply_unregister(charger->psy_otg);
+		charger->psy_otg = NULL;
+	}
+	if (charger->psy_chg && !IS_ERR(charger->psy_chg)) {
+		power_supply_unregister(charger->psy_chg);
+		charger->psy_chg = NULL;
+	}
+
+	/* free_irq() synchronizes with an in-flight handler before state is freed. */
+	if (charger->aicl_irq_requested) {
+		free_irq(charger->irq_aicl, charger);
+		charger->aicl_irq_requested = false;
+		charger->irq_aicl_enabled = -1;
+	}
+	if (charger->irq_requested & SM5713_CHG_IRQ_REQ_OTGFAIL)
+		free_irq(charger->irq_otgfail, charger);
+	if (charger->irq_requested & SM5713_CHG_IRQ_REQ_VBUSUVLO)
+		free_irq(charger->irq_vbusuvlo, charger);
+	if (charger->irq_requested & SM5713_CHG_IRQ_REQ_VBUSSHORT)
+		free_irq(charger->irq_vbusshort, charger);
+	if (charger->irq_requested & SM5713_CHG_IRQ_REQ_VSYSOVP)
+		free_irq(charger->irq_vsysovp, charger);
+	if (charger->irq_requested & SM5713_CHG_IRQ_REQ_DONE)
+		free_irq(charger->irq_done, charger);
+	if (charger->irq_requested & SM5713_CHG_IRQ_REQ_VBUSPOK)
+		free_irq(charger->irq_vbuspok, charger);
+	charger->irq_requested = 0;
+
+	if (charger->aicl_work_initialized)
+		cancel_delayed_work_sync(&charger->aicl_work);
+	if (charger->aicl_wake_lock_initialized) {
+		wake_lock_destroy(&charger->aicl_wake_lock);
+		charger->aicl_wake_lock_initialized = false;
+	}
+	if (charger->wqueue) {
+		destroy_workqueue(charger->wqueue);
+		charger->wqueue = NULL;
+	}
+	mutex_destroy(&charger->charger_mutex);
+}
+
 static int sm5713_charger_probe(struct platform_device *pdev)
 {
 	struct sm5713_dev *sm5713 = dev_get_drvdata(pdev->dev.parent);
@@ -1121,139 +1201,134 @@ static int sm5713_charger_probe(struct platform_device *pdev)
 	charger->i2c = sm5713->charger;
 	charger->otg_on = false;
 	mutex_init(&charger->charger_mutex);
+	platform_set_drvdata(pdev, charger);
 
 	charger->pdata = devm_kzalloc(&pdev->dev, sizeof(*(charger->pdata)),
 			GFP_KERNEL);
 	if (!charger->pdata) {
 		dev_err(&pdev->dev, "%s: failed to allocate memory\n", __func__);
 		ret = -ENOMEM;
-		goto err_parse_dt_nomem;
+		goto err_cleanup;
 	}
 	ret = sm5713_charger_parse_dt(&pdev->dev, charger->pdata);
-	if (ret < 0) {
-		goto err_parse_dt;
-	}
-	platform_set_drvdata(pdev, charger);
+	if (ret < 0)
+		goto err_cleanup;
 
 	charger->irq_aicl_enabled = -1;
-
 	sm5713_chg_init(charger);
 	sm5713_charger_oper_table_init(sm5713);
 
-	/* Init work_queue, wake_lock for Slow-rate-charging */
+	/* Init workqueue and wake lock for slow-rate charging. */
 	charger->wqueue = create_singlethread_workqueue(dev_name(charger->dev));
 	if (!charger->wqueue) {
 		dev_err(charger->dev, "%s: fail to create workqueue\n", __func__);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto err_cleanup;
 	}
-	charger->slow_rate_chg_mode = false;
 	INIT_DELAYED_WORK(&charger->aicl_work, aicl_work);
+	charger->aicl_work_initialized = true;
 	wake_lock_init(&charger->aicl_wake_lock, WAKE_LOCK_SUSPEND, "charger-aicl");
+	charger->aicl_wake_lock_initialized = true;
+	charger->slow_rate_chg_mode = false;
 
 	psy_cfg.drv_data = charger;
 	psy_cfg.supplied_to = sm5713_supplied_to;
-	psy_cfg.num_supplicants = ARRAY_SIZE(sm5713_supplied_to),
+	psy_cfg.num_supplicants = ARRAY_SIZE(sm5713_supplied_to);
 
-	charger->psy_chg = power_supply_register(&pdev->dev, &sm5713_charger_power_supply_desc, &psy_cfg);
-	if (!charger->psy_chg) {
-		dev_err(&pdev->dev, "%s: failed to power supply charger register", __func__);
-		goto err_power_supply_register;
+	charger->psy_chg = power_supply_register(&pdev->dev,
+			&sm5713_charger_power_supply_desc, &psy_cfg);
+	if (IS_ERR_OR_NULL(charger->psy_chg)) {
+		ret = charger->psy_chg ? PTR_ERR(charger->psy_chg) : -EINVAL;
+		charger->psy_chg = NULL;
+		dev_err(&pdev->dev, "%s: failed to register charger supply: %d\n",
+			__func__, ret);
+		goto err_cleanup;
 	}
 
-	charger->psy_otg = power_supply_register(&pdev->dev, &otg_power_supply_desc, &psy_cfg);
-	if (!charger->psy_otg) {
-		dev_err(&pdev->dev, "%s: failed to power supply otg register ", __func__);
-		goto err_power_supply_register_otg;
+	charger->psy_otg = power_supply_register(&pdev->dev,
+			&otg_power_supply_desc, &psy_cfg);
+	if (IS_ERR_OR_NULL(charger->psy_otg)) {
+		ret = charger->psy_otg ? PTR_ERR(charger->psy_otg) : -EINVAL;
+		charger->psy_otg = NULL;
+		dev_err(&pdev->dev, "%s: failed to register OTG supply: %d\n",
+			__func__, ret);
+		goto err_cleanup;
 	}
 
 	ret = sm5713_chg_create_attrs(&charger->psy_chg->dev);
 	if (ret) {
-		dev_err(charger->dev, "%s : Failed to create_attrs\n", __func__);
-		goto err_reg_irq;
+		dev_err(charger->dev, "%s: failed to create attributes: %d\n",
+			__func__, ret);
+		goto err_cleanup;
 	}
+	charger->attrs_created = true;
 
-	/* Request IRQs */
+	/* Request and record each probe-time IRQ independently. */
 	charger->irq_vbuspok = pdata->irq_base + SM5713_CHG_IRQ_INT1_VBUSPOK;
 	ret = request_threaded_irq(charger->irq_vbuspok, NULL,
 			chg_vbuspok_isr, 0, "vbuspok-irq", charger);
-	if (ret < 0) {
-		dev_err(sm5713->dev, "%s: fail to request vbuspok-irq:%d (ret=%d)\n",
-					__func__, charger->irq_vbuspok, ret);
-		goto err_reg_irq;
-	}
+	if (ret < 0)
+		goto err_irq;
+	charger->irq_requested |= SM5713_CHG_IRQ_REQ_VBUSPOK;
 
 	charger->irq_aicl = pdata->irq_base + SM5713_CHG_IRQ_INT2_AICL;
 
 	charger->irq_done = pdata->irq_base + SM5713_CHG_IRQ_INT2_DONE;
 	ret = request_threaded_irq(charger->irq_done, NULL,
 			chg_done_isr, 0, "done-irq", charger);
-	if (ret < 0) {
-		dev_err(sm5713->dev, "%s: fail to request done-irq:%d (ret=%d)\n",
-			__func__, charger->irq_done, ret);
-		goto err_reg_irq;
-	}
+	if (ret < 0)
+		goto err_irq;
+	charger->irq_requested |= SM5713_CHG_IRQ_REQ_DONE;
 
 	charger->irq_vsysovp = pdata->irq_base + SM5713_CHG_IRQ_INT3_VSYSOVP;
 	ret = request_threaded_irq(charger->irq_vsysovp, NULL,
 			chg_vsysovp_isr, 0, "vsysovp-irq", charger);
-	if (ret < 0) {
-		dev_err(sm5713->dev, "%s: fail to request vsysovp-irq:%d (ret=%d)\n",
-			__func__, charger->irq_vsysovp, ret);
-		goto err_reg_irq;
-	}
+	if (ret < 0)
+		goto err_irq;
+	charger->irq_requested |= SM5713_CHG_IRQ_REQ_VSYSOVP;
 
 	charger->irq_vbusshort = pdata->irq_base + SM5713_CHG_IRQ_INT6_VBUSSHORT;
 	ret = request_threaded_irq(charger->irq_vbusshort, NULL,
 			chg_vbusshort_isr, 0, "vbusshort-irq", charger);
-	if (ret < 0) {
-		dev_err(sm5713->dev, "%s: fail to request vbusshort-irq:%d (ret=%d)\n",
-			__func__, charger->irq_vbusshort, ret);
-		goto err_reg_irq;
-	}
+	if (ret < 0)
+		goto err_irq;
+	charger->irq_requested |= SM5713_CHG_IRQ_REQ_VBUSSHORT;
 
 	charger->irq_vbusuvlo = pdata->irq_base + SM5713_CHG_IRQ_INT1_VBUSUVLO;
 	ret = request_threaded_irq(charger->irq_vbusuvlo, NULL,
 			chg_vbusuvlo_isr, 0, "vbusuvlo-irq", charger);
-	if (ret < 0) {
-		dev_err(sm5713->dev, "%s: fail to request vbusuvlo-irq:%d (ret=%d)\n",
-			__func__, charger->irq_vbusuvlo, ret);
-		goto err_reg_irq;
-	}
+	if (ret < 0)
+		goto err_irq;
+	charger->irq_requested |= SM5713_CHG_IRQ_REQ_VBUSUVLO;
 
 	charger->irq_otgfail = pdata->irq_base + SM5713_CHG_IRQ_INT3_OTGFAIL;
 	ret = request_threaded_irq(charger->irq_otgfail, NULL,
 			chg_otgfail_isr, 0, "otgfail-irq", charger);
-	if (ret < 0) {
-		dev_err(sm5713->dev, "%s: fail to request otgfail-irq:%d (ret=%d)\n",
-			__func__, charger->irq_otgfail, ret);
-		goto err_reg_irq;
-	}
+	if (ret < 0)
+		goto err_irq;
+	charger->irq_requested |= SM5713_CHG_IRQ_REQ_OTGFAIL;
 
 	dev_info(&pdev->dev, "%s: probe done.\n", __func__);
-
 	return 0;
 
-err_reg_irq:
-	power_supply_unregister(charger->psy_otg);
-err_power_supply_register_otg:
-	power_supply_unregister(charger->psy_chg);
-err_power_supply_register:
-err_parse_dt:
-err_parse_dt_nomem:
-	mutex_destroy(&charger->charger_mutex);
+err_irq:
+	dev_err(charger->dev, "%s: failed to request charger IRQ: %d\n",
+		__func__, ret);
+err_cleanup:
+	platform_set_drvdata(pdev, NULL);
+	sm5713_charger_release_resources(charger);
 	kfree(charger);
 	return ret;
 }
 
 static int sm5713_charger_remove(struct platform_device *pdev)
 {
-	struct sm5713_charger_data *charger =
-		platform_get_drvdata(pdev);
+	struct sm5713_charger_data *charger = platform_get_drvdata(pdev);
 
-	power_supply_unregister(charger->psy_chg);
-
-	mutex_destroy(&charger->charger_mutex);
-
+	if (!charger)
+		return 0;
+	platform_set_drvdata(pdev, NULL);
+	sm5713_charger_release_resources(charger);
 	kfree(charger);
 
 	return 0;

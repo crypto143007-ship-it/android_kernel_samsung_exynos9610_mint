@@ -116,6 +116,13 @@ struct sm5713_charger_data {
 	struct workqueue_struct *wqueue;
 	struct delayed_work aicl_work;
 	struct wake_lock aicl_wake_lock;
+
+	/* Probe/remove resource ownership */
+	unsigned long irq_requested;
+	bool aicl_irq_requested;
+	bool aicl_work_initialized;
+	bool aicl_wake_lock_initialized;
+	bool attrs_created;
 };
 
 #endif  /* __SM5713_CHARGER_H__ */
