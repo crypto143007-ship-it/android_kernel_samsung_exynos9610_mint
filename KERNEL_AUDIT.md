@@ -1298,3 +1298,109 @@ fuel-gauge test. No calibration or charging values are changed.
 No default/protected branch changes, pull request, force push, DTB/DTBO
 modification, DTBO partition write, charging-setting change, or SELinux
 default change was performed or authorized.
+
+
+## Run #45 — IOCV guard validation and next source-audit mapping (2026-12-13)
+
+### GitHub Actions result
+
+Run #45 (ID `49004928541`) completed with conclusion `success` on
+`audit/mint-kernel-audit`, commit
+`54b7c0ace4212cc3213e70a78df201d9f65f0855`. The workflow job
+`Static audit and permissive OneUI build` completed successfully. The
+corrected IOCV regression-guard boundary parser was included in this run.
+
+The workflow log confirms the source guards, Android 12 permissive One UI
+build, resolved configuration validation, and artifact upload completed.
+This is an Android 12 / One UI build of the Linux 4.14.357 source, not an
+Android 17 build and not a physical-device boot test.
+
+### Artifact verification record
+
+The Run #45 artifact was reported as independently verified:
+
+- Artifact ID: `16630118082`
+- Published/downloaded ZIP size: `41,301,824` bytes
+- Outer SHA-256:
+  `cc9bf2074acd23858a31d562fbe1352b53971607f28c94c6d4fc06989150a3c4`
+- Inner manifest checks: `boot.img`, installer ZIP, and `kernel.config`
+  all reported passing.
+
+The resolved configuration retains the required A50/Exynos9610, SM5713,
+ZRAM/LZ4, SELinux and intentional `CONFIG_ALWAYS_PERMIT=y` settings.
+The Kconfig override warnings for `KNOX_NCM`, `DEBUG_KERNEL`,
+`DEBUG_SECTION_MISMATCH`, and `ALWAYS_PERMIT` remain visible and are not
+suppressed. The `ALWAYS_PERMIT` choice-state warning requires explicit
+review of the configuration composition; permissive mode remains intentional
+for this development target.
+
+### Device-tree warning source mapping — source files identified, no edits
+
+The Run #45 DTC output identifies the SPI warning as
+`/fragment@46/__overlay__/etspi-spi@0` in the generated A50 overlay.
+Source inspection maps it to:
+
+- `arch/arm64/boot/dts/samsung/exynos9610-a50_fingerprint_00.dtsi`,
+  `&spi_7`, child `etspi-spi@0`, with `reg = <0>`.
+- The file is included by
+  `exynos9610-a50_swa_open_00.dts`; the compiler emits
+  `exynos9610-a50_swa_open_00.dtbo`.
+
+The I2C grip node maps to
+`arch/arm64/boot/dts/samsung/exynos9610-a50_common.dtsi`,
+`i2c@20/tc3xxk@20`, where the node currently declares
+`reg = <0x20>`. The camera-mode node maps to
+`arch/arm64/boot/dts/samsung/exynos9610-a50_camera.dtsi`,
+`sensor3_ch_mode0`, whose `reg` property contains eight 32-bit
+address/size pairs.
+
+These source mappings close the filename/fragment-identification gap, but
+they do not yet justify a DT source edit. Confirm the effective parent bus
+cell declarations and overlay target semantics against the base Exynos9610
+tree before changing any `#address-cells`, `#size-cells`, `reg`, or
+overlay target. Do not change sensor register data, touchscreen addresses,
+SPI chip-select configuration, or hardware behavior merely to silence DTC.
+
+### SM5713 I2C caller audit — additional error-propagation risks identified
+
+The Run #45 workflow's symbol inventory is useful for navigation but is not
+a semantic caller audit. Initial manual inspection found critical paths that
+log negative read errors but continue using the negative errno as register
+data:
+
+- `drivers/muic/sm5713-muic.c`: `sm5713_set_afc_ctrl_reg()` reads
+  `SM5713_MUIC_REG_CNTL`, logs a negative result, then continues to build
+  and potentially write `reg_val` from that result.
+- `drivers/muic/sm5713-muic-afc.c`: `sm5713_set_afc_ctrl_reg()`
+  similarly continues bit operations after a failed `AFCCNTL` read.
+- `drivers/muic/sm5713-muic-afc.c`: `muic_get_vbus_value()` and
+  AFC/QC20 state paths consume multiple byte-read results in voltage
+  arithmetic, bit tests, and register writes without consistently failing
+  closed on negative errno.
+- `drivers/muic/sm5713-muic.c`: additional paths around VBUS measurement,
+  interrupt masks, manual-switch control, and register dumps require
+  caller-by-caller classification.
+
+These are source-level error-propagation risks because the byte-read helper
+returns a negative errno on exhausted I2C retries. The complete call graph,
+including IRQ/workqueue context and best-effort diagnostic-only callers,
+still needs review. Do not change charging limits, AFC voltage policy,
+fuel-gauge calibration, or register sequences as part of this work.
+
+### Run #46 acceptance gates
+
+- [x] Record Run #45 successful workflow and corrected IOCV guard validation.
+- [x] Record Run #45 artifact/checksum verification results.
+- [x] Map camera, I2C grip, and SPI fingerprint DTC warning nodes to source files.
+- [ ] Confirm effective target-parent cell widths and overlay semantics before any DT repair.
+- [ ] Complete SM5713 I2C caller classification and negative-errno propagation audit.
+- [ ] Review the four Kconfig override warnings against the final resolved config and source fragment ordering.
+- [ ] Update this log with confirmed findings before any source repair.
+- [ ] Any proposed source repair must have a narrow regression guard and a fresh Android 12 Actions build.
+- [ ] Physical Galaxy A50 testing remains outstanding.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+No kernel source, device-tree source, installer, charging policy, or SELinux
+default was changed for this Run #45 record. No protected/default branch was
+modified; no pull request, force push, DTBO partition write, or flashing was
+performed.
