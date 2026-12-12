@@ -371,6 +371,35 @@ jobs:
         run: |
           ./build.sh --automated --device a50 --variant oneui --android 12 -p
 
+      - name: Preserve and validate resolved kernel configuration
+        run: |
+          set -euo pipefail
+          test -s .config
+          mkdir -p out
+          required_config=(
+            'CONFIG_ARM64=y'
+            'CONFIG_ARCH_EXYNOS=y'
+            'CONFIG_ARCH_EXYNOS9=y'
+            'CONFIG_EXYNOS9610_ACPM=y'
+            'CONFIG_BATTERY_SAMSUNG_V2=y'
+            'CONFIG_CHARGER_SM5713=y'
+            'CONFIG_MUIC_SM5713=y'
+            'CONFIG_ZRAM=y'
+            'CONFIG_ZRAM_DEF_COMP="lz4"'
+            'CONFIG_SECURITY_SELINUX=y'
+            'CONFIG_ALWAYS_PERMIT=y'
+            'CONFIG_DEBUG_SECTION_MISMATCH=y'
+          )
+          for setting in "${required_config[@]}"; do
+            if ! grep -Fqx "$setting" .config; then
+              echo "Required resolved kernel setting missing: $setting" >&2
+              exit 1
+            fi
+          done
+          install -m 0644 .config out/kernel.config
+          grep -E '^(CONFIG_ARM64=|CONFIG_ARCH_EXYNOS=|CONFIG_ARCH_EXYNOS9=|CONFIG_EXYNOS9610_ACPM=|CONFIG_BATTERY_SAMSUNG_V2=|CONFIG_CHARGER_SM5713=|CONFIG_MUIC_SM5713=|CONFIG_ZRAM=|CONFIG_ZRAM_DEF_COMP=|CONFIG_SECURITY_SELINUX=|CONFIG_ALWAYS_PERMIT=|CONFIG_DEBUG_SECTION_MISMATCH=)' out/kernel.config > out/kernel-config-summary.txt
+          sha256sum out/boot.img out/*.zip out/kernel.config > out/SHA256SUMS
+
       - name: Upload kernel image and package
         uses: actions/upload-artifact@v4
         with:
@@ -378,6 +407,8 @@ jobs:
           path: |
             out/boot.img
             out/*.zip
-            .config
+            out/kernel.config
+            out/kernel-config-summary.txt
+            out/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
