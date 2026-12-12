@@ -278,31 +278,49 @@ int sm5713_irq_init(struct sm5713_dev *sm5713)
 	int i;
 	int ret;
 
+	if (sm5713->irq_gpio < 0)
+		return sm5713->irq_gpio;
+
 	if (!sm5713->irq_gpio) {
 		dev_warn(sm5713->dev, "No interrupt specified.\n");
+		if (sm5713->irq_descs_allocated) {
+			irq_free_descs(sm5713->irq_base, SM5713_IRQ_NR);
+			sm5713->irq_descs_allocated = false;
+		}
 		sm5713->irq_base = 0;
+		if (sm5713->pdata)
+			sm5713->pdata->irq_base = 0;
 		return 0;
 	}
 
-	if (!sm5713->irq_base) {
-		dev_err(sm5713->dev, "No interrupt base specified.\n");
-		return 0;
+	if (!sm5713->irq_descs_allocated) {
+		dev_err(sm5713->dev, "No interrupt descriptors allocated.\n");
+		return -EINVAL;
 	}
 
 	mutex_init(&sm5713->irqlock);
+	sm5713->irqlock_initialized = true;
 
 	sm5713->irq = gpio_to_irq(sm5713->irq_gpio);
-	pr_err("%s:%s irq=%d, irq->gpio=%d\n", MFD_DEV_NAME, __func__,
-			sm5713->irq, sm5713->irq_gpio);
+	if (sm5713->irq < 0) {
+		ret = sm5713->irq;
+		dev_err(sm5713->dev, "Failed to map IRQ GPIO %d: %d\n",
+			sm5713->irq_gpio, ret);
+		goto err;
+	}
+	pr_info("%s:%s irq=%d, irq->gpio=%d\n", MFD_DEV_NAME, __func__,
+		sm5713->irq, sm5713->irq_gpio);
 
 	ret = gpio_request(sm5713->irq_gpio, "if_pmic_irq");
 	if (ret) {
 		dev_err(sm5713->dev, "%s: failed requesting gpio %d\n",
 			__func__, sm5713->irq_gpio);
-		return ret;
+		goto err;
 	}
-	gpio_direction_input(sm5713->irq_gpio);
+	ret = gpio_direction_input(sm5713->irq_gpio);
 	gpio_free(sm5713->irq_gpio);
+	if (ret)
+		goto err;
 
 	/* Mask individual interrupt sources */
 	for (i = 0; i < SM5713_IRQ_GROUP_NR; i++) {
@@ -340,16 +358,34 @@ int sm5713_irq_init(struct sm5713_dev *sm5713)
 			"sm5713-irq", sm5713);
 	if (ret) {
 		dev_err(sm5713->dev, "Fail to request IRQ %d: %d\n", sm5713->irq, ret);
-		return ret;
+		goto err;
 	}
+	sm5713->irq_requested = true;
 
 	return 0;
+
+err:
+	sm5713_irq_exit(sm5713);
+	return ret;
 }
 
 void sm5713_irq_exit(struct sm5713_dev *sm5713)
 {
-	if (sm5713->irq)
+	if (sm5713->irq_requested) {
 		free_irq(sm5713->irq, sm5713);
+		sm5713->irq_requested = false;
+	}
+	if (sm5713->irq_descs_allocated) {
+		irq_free_descs(sm5713->irq_base, SM5713_IRQ_NR);
+		sm5713->irq_descs_allocated = false;
+	}
+	if (sm5713->pdata)
+		sm5713->pdata->irq_base = 0;
+	sm5713->irq_base = 0;
+	if (sm5713->irqlock_initialized) {
+		mutex_destroy(&sm5713->irqlock);
+		sm5713->irqlock_initialized = false;
+	}
 }
 
 

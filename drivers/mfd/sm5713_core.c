@@ -330,6 +330,7 @@ static int sm5713_i2c_probe(struct i2c_client *i2c, const struct i2c_device_id *
 			goto err;
 		} else {
 			sm5713->irq_base = pdata->irq_base;
+			sm5713->irq_descs_allocated = true;
 		}
 
 		sm5713->irq_gpio = pdata->irq_gpio;
@@ -348,7 +349,7 @@ static int sm5713_i2c_probe(struct i2c_client *i2c, const struct i2c_device_id *
 	if (ret < 0 || (temp & 0x7) != 0x1) {
 		pr_err("%s:%s device not found on this channel (reg_data=0x%x)\n", MFD_DEV_NAME, __func__, temp);
 		ret = -ENODEV;
-		goto err_w_lock;
+		goto err_cleanup;
 	}
     sm5713->vender_id = (temp & 0x7);
     sm5713->pmic_rev = ((temp >> 3) & 0xF);
@@ -357,28 +358,38 @@ static int sm5713_i2c_probe(struct i2c_client *i2c, const struct i2c_device_id *
 		MFD_DEV_NAME, __func__, sm5713->vender_id, sm5713->pmic_rev);
 
 	sm5713->fuelgauge = i2c_new_dummy(i2c->adapter, SM5713_I2C_SADR_FG);
+	if (!sm5713->fuelgauge) {
+		ret = -ENOMEM;
+		dev_err(&i2c->dev, "Failed to create fuel-gauge I2C client\n");
+		goto err_cleanup;
+	}
 	i2c_set_clientdata(sm5713->fuelgauge, sm5713);
     /* Check FG I2C transmission */
     ret = sm5713_read_word(sm5713->fuelgauge, SM5713_FG_REG_DEVICE_ID);
-    if ((unsigned int)ret > 0xFF) {
+    if (ret < 0 || ret > 0xFF) {
 		pr_err("%s:%s fail to setup FG I2C transmission (ret=0x%x)\n", MFD_DEV_NAME, __func__, ret);
 		ret = -ENODEV;
-		goto err_w_lock;
+		goto err_cleanup;
     }
 
 	sm5713->muic = i2c_new_dummy(i2c->adapter, SM5713_I2C_SADR_MUIC);
+	if (!sm5713->muic) {
+		ret = -ENOMEM;
+		dev_err(&i2c->dev, "Failed to create MUIC I2C client\n");
+		goto err_cleanup;
+	}
 	i2c_set_clientdata(sm5713->muic, sm5713);
     /* Check MUIC I2C transmission */
     ret = sm5713_read_reg(sm5713->muic, SM5713_MUIC_REG_DeviceID, &temp);
 	if (ret < 0 || temp != 0x1) {
 		pr_err("%s:%s fail to setup MUIC I2C transmission (reg_data=0x%x)\n", MFD_DEV_NAME, __func__, temp);
 		ret = -ENODEV;
-		goto err_w_lock;
+		goto err_cleanup;
 	}
 
 	ret = sm5713_irq_init(sm5713);
 	if (ret < 0)
-		goto err_irq_init;
+		goto err_cleanup;
 
 	ret = mfd_add_devices(sm5713->dev, -1, sm5713_devs, ARRAY_SIZE(sm5713_devs), NULL, 0, NULL);
 	if (ret < 0)
@@ -392,11 +403,13 @@ static int sm5713_i2c_probe(struct i2c_client *i2c, const struct i2c_device_id *
 
 err_mfd:
 	mfd_remove_devices(sm5713->dev);
-    sm5713_irq_exit(sm5713);
-err_irq_init:
-	i2c_unregister_device(sm5713->fuelgauge);
-    i2c_unregister_device(sm5713->muic);
-err_w_lock:
+err_cleanup:
+	sm5713_irq_exit(sm5713);
+	if (sm5713->muic)
+		i2c_unregister_device(sm5713->muic);
+	if (sm5713->fuelgauge)
+		i2c_unregister_device(sm5713->fuelgauge);
+	i2c_set_clientdata(i2c, NULL);
 	mutex_destroy(&sm5713->i2c_lock);
 err:
 	kfree(sm5713);
@@ -411,9 +424,12 @@ static int sm5713_i2c_remove(struct i2c_client *i2c)
 	mfd_remove_devices(sm5713->dev);
     sm5713_irq_exit(sm5713);
 
-	i2c_unregister_device(sm5713->muic);
-    i2c_unregister_device(sm5713->fuelgauge);
+	if (sm5713->muic)
+		i2c_unregister_device(sm5713->muic);
+	if (sm5713->fuelgauge)
+		i2c_unregister_device(sm5713->fuelgauge);
 
+	i2c_set_clientdata(i2c, NULL);
     mutex_destroy(&sm5713->i2c_lock);
 
     kfree(sm5713);

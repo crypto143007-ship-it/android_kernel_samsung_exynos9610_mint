@@ -668,3 +668,66 @@ After Run #30, inspect the exact commit SHA, every static guard, compiler
 output, and uploaded artifact. If it passes, continue with the SM5713 MFD
 core's dummy-I2C-client, IRQ descriptor, GPIO, and IRQ-init unwind paths.
 Do not change charging behavior or make an unverified DTBO/partition change.
+
+
+## SM5713 MFD core and IRQ lifecycle repair — implementation staged (2026-12-12)
+
+### CI baseline — Run #32
+
+Run `48945638461` completed successfully on commit
+`687fb19a33d52b70c954bdde80e74a88d96f69c7`. The corrected fuel-gauge
+lifecycle guard, charger lifecycle guard, AOSP ramdisk staging, permissive
+Android 12 kernel compilation, package generation, and artifact upload all
+passed. Artifact `mint-a50-audit-permissive-oneui12` was uploaded with
+SHA-256 `b2f609baf92a1344f424b7186348aa4b68879c16ad9178d370e9170c939b17d`.
+
+This validates the legacy Android 12 CI build only. Android 17 / One UI 9
+compatibility and physical-device operation remain unverified.
+
+### Source-confirmed MFD lifecycle defects
+
+Files: `drivers/mfd/sm5713_core.c`,
+`drivers/mfd/sm5713-irq.c`, and
+`include/linux/mfd/sm5713-private.h`.
+
+- The core allocates a contiguous nested-IRQ descriptor range before checking
+  the interrupt GPIO. The no-GPIO path clears `irq_base` without releasing
+  the allocated descriptors.
+- IRQ initialization did not validate the result of `gpio_to_irq()` or
+  `gpio_direction_input()`.
+- A failed GPIO request or parent threaded-IRQ request could leave the IRQ
+  mutex and allocated nested descriptors without a common unwind.
+- The parent IRQ was freed based on a nonzero IRQ number rather than explicit
+  successful-request ownership.
+- Fuel-gauge and MUIC dummy I2C client creation results were not checked
+  before client-data assignment and register access.
+- Early fuel-gauge/MUIC setup failures could bypass unregistering dummy clients
+  already created. Fuel-gauge ID validation also used an unsigned comparison
+  that obscured the negative-errno case.
+
+### Repair staged
+
+The MFD core now records nested descriptor ownership, checks dummy-client
+creation, unwinds only clients that were successfully created, and clears the
+parent I2C client data before releasing the core state. IRQ teardown now tracks
+the parent IRQ request, nested descriptor allocation, and IRQ mutex
+initialization independently. GPIO-to-IRQ mapping and GPIO direction errors
+are propagated, and all IRQ-init failures use the common release path.
+
+No charge-current/voltage limits, fuel-gauge calibration, DT hardware values,
+or SELinux defaults were changed.
+
+### Validation status
+
+- [x] Run #32 fuel-gauge lifecycle and Android 12 compile gate passed.
+- [x] MFD core and IRQ lifecycle source changes staged on the audit branch.
+- [x] Dedicated CI ownership/unwind guard added.
+- [ ] Review generated patch and whitespace checks.
+- [ ] GitHub Actions static guards and Android 12 compile for the MFD changes.
+- [ ] Probe-failure injection for dummy-client, GPIO, descriptor, and parent-IRQ
+  acquisition boundaries.
+- [ ] Physical A50 interrupt, charger, fuel-gauge, MUIC, OTG, and thermal
+  regression testing.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+The MFD changes are not considered validated until the next Actions run passes.

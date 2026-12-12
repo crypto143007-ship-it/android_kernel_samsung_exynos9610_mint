@@ -166,6 +166,41 @@ jobs:
           print("SM5713 fuel-gauge ownership and teardown-order guards passed")
           PY
 
+      - name: Guard SM5713 MFD client and IRQ lifecycle
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          core = Path("drivers/mfd/sm5713_core.c").read_text()
+          irq = Path("drivers/mfd/sm5713-irq.c").read_text()
+          header = Path("include/linux/mfd/sm5713-private.h").read_text()
+
+          for field in ("bool irq_descs_allocated;", "bool irq_requested;", "bool irqlock_initialized;"):
+              assert field in header, f"missing MFD ownership field: {field}"
+
+          assert "if (!sm5713->fuelgauge)" in core
+          assert "if (!sm5713->muic)" in core
+          assert "if (sm5713->muic)" in core and "if (sm5713->fuelgauge)" in core
+          assert "i2c_set_clientdata(i2c, NULL);" in core
+          assert "sm5713_irq_exit(sm5713);" in core
+          assert "ret < 0 || ret > 0xFF" in core
+
+          init_start = irq.index("int sm5713_irq_init")
+          exit_start = irq.index("void sm5713_irq_exit")
+          init = irq[init_start:exit_start]
+          teardown = irq[exit_start:]
+          assert "gpio_to_irq" in init and "if (sm5713->irq < 0)" in init
+          assert "gpio_direction_input" in init
+          assert "sm5713->irq_requested = true;" in init
+          assert "goto err;" in init
+          assert "irq_free_descs(sm5713->irq_base, SM5713_IRQ_NR);" in teardown
+          assert "free_irq(sm5713->irq, sm5713);" in teardown
+          assert "mutex_destroy(&sm5713->irqlock);" in teardown
+          assert "if (sm5713->irq_descs_allocated)" in teardown
+          assert "if (sm5713->irqlock_initialized)" in teardown
+          print("SM5713 MFD I2C-client and IRQ lifecycle guards passed")
+          PY
+
       - name: Test AOSP ramdisk fstab staging
         run: |
           set -euo pipefail

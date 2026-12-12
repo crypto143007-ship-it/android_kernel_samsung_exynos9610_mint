@@ -328,6 +328,9 @@ struct sm5713_dev {
 	int irq_base;
 	int irq_gpio;
 	bool wakeup;
+	bool irq_descs_allocated;
+	bool irq_requested;
+	bool irqlock_initialized;
 	struct mutex irqlock;
 	int irq_masks_cur[SM5713_IRQ_GROUP_NR];
 	int irq_masks_cache[SM5713_IRQ_GROUP_NR];
