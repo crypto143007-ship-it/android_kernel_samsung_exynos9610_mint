@@ -18,6 +18,8 @@
 #ifndef __sm5713_FUELGAUGE_H
 #define __sm5713_FUELGAUGE_H __FILE__
 
+struct dentry;
+
 #include <linux/power_supply.h>
 #include "../sec_charging_common.h"
 
@@ -311,6 +313,7 @@ struct sm5713_fuelgauge_data {
 	sec_fuelgauge_platform_data_t *pdata;
 	struct power_supply		*psy_fg;
 	struct delayed_work isr_work;
+	struct dentry *debugfs_file;
 
 	u8 pmic_rev;
 	u8 vender_id;
@@ -327,6 +330,10 @@ struct sm5713_fuelgauge_data {
 	struct battery_data_t        *battery_data;
 
 	bool is_fuel_alerted;
+	bool fg_irq_requested;
+	bool jig_irq_requested;
+	bool isr_work_initialized;
+	bool fuel_alert_wake_lock_initialized;
 	struct wake_lock fuel_alert_wake_lock;
 
 	unsigned int capacity_old;	/* only for atomic calculation */
