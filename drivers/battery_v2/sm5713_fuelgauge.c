@@ -1951,7 +1951,8 @@ static bool sm5713_fg_init(struct sm5713_fuelgauge_data *fuelgauge, bool is_surg
 	}
 	sm5713_fg_check_battery_present(fuelgauge);
 
-	if (fuelgauge->pdata->jig_gpio) {
+	if (fuelgauge->pdata->jig_gpio &&
+	    !fuelgauge->jig_irq_requested) {
 		int ret;
 		/* if (fuelgauge->pdata->jig_low_active) { */
 		if (0) {
@@ -1966,8 +1967,10 @@ static bool sm5713_fg_init(struct sm5713_fuelgauge_data *fuelgauge, bool is_surg
 				"jig-irq", fuelgauge);
 		}
 		if (ret) {
-			pr_info("%s: Failed to Request IRQ\n",
-				__func__);
+			pr_info("%s: Failed to Request IRQ: %d\n",
+				__func__, ret);
+		} else {
+			fuelgauge->jig_irq_requested = true;
 		}
 		pr_info("%s: jig_result : %d\n", __func__, sm5713_check_jig_status(fuelgauge));
 
@@ -3456,6 +3459,45 @@ static const struct power_supply_desc sm5713_fuelgauge_power_supply_desc = {
 	.set_property = sm5713_fg_set_property,
 };
 
+static void sm5713_fuelgauge_release_resources(
+		struct sm5713_fuelgauge_data *fuelgauge)
+{
+	if (!fuelgauge)
+		return;
+
+	if (!IS_ERR_OR_NULL(fuelgauge->debugfs_file)) {
+		debugfs_remove(fuelgauge->debugfs_file);
+		fuelgauge->debugfs_file = NULL;
+	}
+
+	/* free_irq() synchronizes threaded handlers before state is freed. */
+	if (fuelgauge->fg_irq_requested) {
+		free_irq(fuelgauge->fg_irq, fuelgauge);
+		fuelgauge->fg_irq_requested = false;
+	}
+	if (fuelgauge->jig_irq_requested) {
+		free_irq(fuelgauge->pdata->jig_irq, fuelgauge);
+		fuelgauge->jig_irq_requested = false;
+	}
+
+	if (fuelgauge->isr_work_initialized) {
+		if (cancel_delayed_work_sync(&fuelgauge->isr_work) &&
+		    fuelgauge->fuel_alert_wake_lock_initialized)
+			wake_unlock(&fuelgauge->fuel_alert_wake_lock);
+		fuelgauge->isr_work_initialized = false;
+	}
+
+	if (fuelgauge->psy_fg) {
+		power_supply_unregister(fuelgauge->psy_fg);
+		fuelgauge->psy_fg = NULL;
+	}
+
+	if (fuelgauge->fuel_alert_wake_lock_initialized) {
+		wake_lock_destroy(&fuelgauge->fuel_alert_wake_lock);
+		fuelgauge->fuel_alert_wake_lock_initialized = false;
+	}
+}
+
 static int sm5713_fuelgauge_probe(struct platform_device *pdev)
 {
 	struct sm5713_dev *sm5713 = dev_get_drvdata(pdev->dev.parent);
@@ -3500,7 +3542,7 @@ static int sm5713_fuelgauge_probe(struct platform_device *pdev)
 	if (!fuelgauge->battery_data) {
 		pr_err("Failed to allocate memory\n");
 		ret = -ENOMEM;
-		goto err_pdata_free;
+		goto err_release;
 	}
 	ret = sm5713_fuelgauge_parse_dt(fuelgauge);
 	if (ret < 0) {
@@ -3514,12 +3556,13 @@ static int sm5713_fuelgauge_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, fuelgauge);
 
-	(void) debugfs_create_file("sm5713-fuelgauge-regs",
-		S_IRUGO, NULL, (void *)fuelgauge, &sm5713_fuelgauge_debugfs_fops);
+	fuelgauge->debugfs_file = debugfs_create_file(
+		"sm5713-fuelgauge-regs", S_IRUGO, NULL, fuelgauge,
+		&sm5713_fuelgauge_debugfs_fops);
 
 	if (!sm5713_fg_init(fuelgauge, false)) {
 		pr_err("%s: Failed to Initialize Fuelgauge\n", __func__);
-		goto err_data_free;
+		goto err_release;
 	}
 
 	fuelgauge->capacity_max = fuelgauge->pdata->capacity_max;
@@ -3537,10 +3580,15 @@ static int sm5713_fuelgauge_probe(struct platform_device *pdev)
 	psy_fg.supplied_to = sm5713_fg_supplied_to;
 	psy_fg.num_supplicants = ARRAY_SIZE(sm5713_fg_supplied_to),
 
-	fuelgauge->psy_fg = power_supply_register(&pdev->dev, &sm5713_fuelgauge_power_supply_desc, &psy_fg);
-	if (!fuelgauge->psy_fg) {
-		dev_err(&pdev->dev, "%s: failed to power supply fg register", __func__);
-		goto err_data_free;
+	fuelgauge->psy_fg = power_supply_register(&pdev->dev,
+		&sm5713_fuelgauge_power_supply_desc, &psy_fg);
+	if (IS_ERR_OR_NULL(fuelgauge->psy_fg)) {
+		ret = fuelgauge->psy_fg ? PTR_ERR(fuelgauge->psy_fg) : -EINVAL;
+		fuelgauge->psy_fg = NULL;
+		dev_err(&pdev->dev,
+			"%s: failed to power supply fg register: %d",
+			__func__, ret);
+		goto err_release;
 	}
 /*	
 	fuelgauge->psy_fg.desc->name			= "sm5713-fuelgauge";
@@ -3567,22 +3615,28 @@ static int sm5713_fuelgauge_probe(struct platform_device *pdev)
 					fuelgauge->pdata->fuel_alert_soc)) {
 			wake_lock_init(&fuelgauge->fuel_alert_wake_lock,
 					WAKE_LOCK_SUSPEND, "fuel_alerted");
+			fuelgauge->fuel_alert_wake_lock_initialized = true;
 			if (fuelgauge->fg_irq) {
-				INIT_DELAYED_WORK(&fuelgauge->isr_work, sm5713_fg_isr_work);
+				INIT_DELAYED_WORK(&fuelgauge->isr_work,
+					sm5713_fg_isr_work);
+				fuelgauge->isr_work_initialized = true;
 
 				ret = request_threaded_irq(fuelgauge->fg_irq,
 						NULL, sm5713_fg_irq_thread,
 						0,
 						"fuelgauge-irq", fuelgauge);
 				if (ret) {
-					pr_err("%s: Failed to Request IRQ\n", __func__);
-					goto err_supply_unreg;
+					pr_err("%s: Failed to Request IRQ: %d\n",
+						__func__, ret);
+					goto err_release;
 				}
+				fuelgauge->fg_irq_requested = true;
 			}
 		} else {
 			pr_err("%s: Failed to Initialize Fuel-alert\n",
 					__func__);
-			goto err_supply_unreg;
+			ret = -EIO;
+			goto err_release;
 		}
 	}
 
@@ -3591,16 +3645,15 @@ static int sm5713_fuelgauge_probe(struct platform_device *pdev)
 	pr_info("%s: SM5713 Fuelgauge Driver Loaded\n", __func__);
 	return 0;
 
-err_supply_unreg:
-	power_supply_unregister(fuelgauge->psy_fg);
-err_data_free:
+err_release:
+	sm5713_fuelgauge_release_resources(fuelgauge);
+	platform_set_drvdata(pdev, NULL);
 #if defined(CONFIG_OF)
 	kfree(fuelgauge->battery_data);
 #endif
-err_pdata_free:
-	kfree(fuelgauge_data);
 	mutex_destroy(&fuelgauge->fg_lock);
 err_free:
+	kfree(fuelgauge_data);
 	kfree(fuelgauge);
 
 	return ret;
@@ -3611,8 +3664,17 @@ static int sm5713_fuelgauge_remove(struct platform_device *pdev)
 	struct sm5713_fuelgauge_data *fuelgauge =
 		platform_get_drvdata(pdev);
 
-	if (fuelgauge->pdata->fuel_alert_soc >= 0)
-		wake_lock_destroy(&fuelgauge->fuel_alert_wake_lock);
+	if (!fuelgauge)
+		return 0;
+
+	sm5713_fuelgauge_release_resources(fuelgauge);
+	platform_set_drvdata(pdev, NULL);
+#if defined(CONFIG_OF)
+	kfree(fuelgauge->battery_data);
+#endif
+	kfree(fuelgauge->pdata);
+	mutex_destroy(&fuelgauge->fg_lock);
+	kfree(fuelgauge);
 
 	return 0;
 }
