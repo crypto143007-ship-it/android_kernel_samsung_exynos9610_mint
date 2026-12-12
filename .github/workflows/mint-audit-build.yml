@@ -58,6 +58,65 @@ jobs:
           test -f Documentation/device-db/a50.sh
           git diff --check
 
+      - name: Guard SM5713 charger lifecycle unwind
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          source = Path("drivers/battery_v2/sm5713_charger.c").read_text()
+          header = Path("drivers/battery_v2/include/charger/sm5713_charger.h").read_text()
+
+          required_header = (
+              "unsigned long irq_requested;",
+              "bool aicl_irq_requested;",
+              "bool aicl_work_initialized;",
+              "bool aicl_wake_lock_initialized;",
+              "bool attrs_created;",
+          )
+          for item in required_header:
+              assert item in header, f"missing charger ownership field: {item}"
+
+          cleanup_start = source.index("static void sm5713_charger_release_resources")
+          probe_start = source.index("static int sm5713_charger_probe")
+          remove_start = source.index("static int sm5713_charger_remove")
+          cleanup = source[cleanup_start:probe_start]
+          probe = source[probe_start:remove_start]
+          remove = source[remove_start:source.index("#if defined CONFIG_PM", remove_start)]
+
+          ordered = (
+              "sm5713_chg_remove_attrs(",
+              "free_irq(charger->irq_aicl",
+              "free_irq(charger->irq_otgfail",
+              "cancel_delayed_work_sync(&charger->aicl_work)",
+              "power_supply_unregister(charger->psy_otg)",
+              "power_supply_unregister(charger->psy_chg)",
+              "wake_lock_destroy(&charger->aicl_wake_lock)",
+              "destroy_workqueue(charger->wqueue)",
+              "mutex_destroy(&charger->charger_mutex)",
+          )
+          positions = [cleanup.index(item) for item in ordered]
+          assert positions == sorted(positions), "charger teardown order changed"
+
+          for flag in (
+              "SM5713_CHG_IRQ_REQ_VBUSPOK",
+              "SM5713_CHG_IRQ_REQ_DONE",
+              "SM5713_CHG_IRQ_REQ_VSYSOVP",
+              "SM5713_CHG_IRQ_REQ_VBUSSHORT",
+              "SM5713_CHG_IRQ_REQ_VBUSUVLO",
+              "SM5713_CHG_IRQ_REQ_OTGFAIL",
+          ):
+              assert f"charger->irq_requested & {flag}" in cleanup, f"missing guarded release: {flag}"
+
+          assert "IS_ERR_OR_NULL(charger->psy_chg)" in probe
+          assert "IS_ERR_OR_NULL(charger->psy_otg)" in probe
+          assert "charger->irq_requested |= SM5713_CHG_IRQ_REQ_" in probe
+          assert "charger->aicl_irq_requested = true;" in source
+          assert "goto err_cleanup;" in probe
+          assert "sm5713_charger_release_resources(charger);" in probe
+          assert "sm5713_charger_release_resources(charger);" in remove
+          print("SM5713 charger lifecycle ownership and teardown-order guards passed")
+          PY
+
       - name: Test AOSP ramdisk fstab staging
         run: |
           set -euo pipefail
