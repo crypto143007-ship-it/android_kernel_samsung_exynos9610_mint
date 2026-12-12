@@ -117,6 +117,54 @@ jobs:
           print("SM5713 charger lifecycle ownership and teardown-order guards passed")
           PY
 
+      - name: Guard SM5713 fuel-gauge lifecycle unwind
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          source = Path("drivers/battery_v2/sm5713_fuelgauge.c").read_text()
+          header = Path("drivers/battery_v2/include/fuelgauge/sm5713_fuelgauge.h").read_text()
+
+          for field in (
+              "bool fg_irq_requested;",
+              "bool jig_irq_requested;",
+              "bool isr_work_initialized;",
+              "bool fuel_alert_wake_lock_initialized;",
+              "struct dentry *debugfs_file;",
+          ):
+              assert field in header, f"missing fuel-gauge ownership field: {field}"
+
+          release_start = source.index("static void sm5713_fuelgauge_release_resources")
+          probe_start = source.index("static int sm5713_fuelgauge_probe")
+          remove_start = source.index("static int sm5713_fuelgauge_remove")
+          release = source[release_start:probe_start]
+          probe = source[probe_start:remove_start]
+          remove = source[remove_start:source.index("static int sm5713_fuelgauge_suspend", remove_start)]
+
+          ordered = (
+              "debugfs_remove(",
+              "free_irq(fuelgauge->fg_irq",
+              "free_irq(fuelgauge->pdata->jig_irq",
+              "cancel_delayed_work_sync(&fuelgauge->isr_work)",
+              "power_supply_unregister(fuelgauge->psy_fg)",
+              "wake_lock_destroy(&fuelgauge->fuel_alert_wake_lock)",
+          )
+          positions = [release.index(item) for item in ordered]
+          assert positions == sorted(positions), "fuel-gauge teardown order changed"
+
+          assert "IS_ERR_OR_NULL(fuelgauge->psy_fg)" in probe
+          assert "PTR_ERR(fuelgauge->psy_fg)" in probe
+          assert "fuelgauge->fg_irq_requested = true;" in probe
+          assert "fuelgauge->jig_irq_requested = true;" in source
+          assert "fuelgauge->isr_work_initialized = true;" in probe
+          assert "fuelgauge->fuel_alert_wake_lock_initialized = true;" in probe
+          assert "if (!fuelgauge->jig_irq_requested)" in source
+          assert "sm5713_fuelgauge_release_resources(fuelgauge);" in probe
+          assert "sm5713_fuelgauge_release_resources(fuelgauge);" in remove
+          assert "platform_set_drvdata(pdev, NULL);" in remove
+          print("SM5713 fuel-gauge ownership and teardown-order guards passed")
+          PY
+
       - name: Test AOSP ramdisk fstab staging
         run: |
           set -euo pipefail
