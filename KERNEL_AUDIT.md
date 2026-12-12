@@ -1079,3 +1079,108 @@ be captured before deciding which warnings are expected and which merit cleanup.
 
 No default-branch commit, pull request, force push, DTBO modification,
 charging-setting change, or SELinux-default change was made.
+
+
+## Run #40/#41 — resolved configuration and artifact audit (2026-12-12)
+
+### Verified CI baseline
+
+Runs #40 and #41 completed successfully on `audit/mint-kernel-audit`.
+Run #41 commit: `0c1bb163c467608d43747c099d3128eb19dd3814`.
+Its parent is Run #40 commit `44ea674dfe6f50d0f11a4b92b6297a12f45d75c4`.
+
+Run #41 completed the static guards, Android 12 permissive One UI build,
+resolved configuration export/validation, and artifact upload. The resolved
+`out/kernel.config` is now uploaded under a non-hidden filename, closing the
+Run #39 configuration-artifact omission.
+
+The downloaded Run #41 artifact was reported with matching GitHub outer
+artifact digest, valid ZIP structure, and independently matching SHA-256
+values for boot.img, installer ZIP, and kernel.config. This validates the
+downloaded files' integrity, not hardware compatibility.
+
+### Resolved configuration
+
+The actual exported config was inspected and the 12 required checks passed:
+ARM64, Exynos, Exynos9, Exynos9610 ACPM, Samsung battery V2, SM5713 charger,
+SM5713 MUIC, ZRAM, LZ4 compression, SELinux, ALWAYS_PERMIT, and
+DEBUG_SECTION_MISMATCH. ALWAYS_PERMIT remains intentional for this development
+target; do not change the SELinux default as part of this audit.
+
+### Checksum manifest correction required
+
+The workflow currently writes entries such as `out/boot.img` into
+`out/SHA256SUMS`. GitHub artifact extraction places the selected files at
+the archive root, so these paths are not directly usable after extraction.
+
+**Run #42 repair:** generate the manifest from inside `out/`, using
+`boot.img`, the installer ZIP basename(s), and `kernel.config`. This makes
+the manifest directly verifiable from the extracted artifact root. A fresh CI
+artifact must confirm this; source correction alone is not validation.
+
+### DTB compiler warning inventory
+
+Run #41's complete build log includes DTC warnings in the Exynos9610 DT
+compilation, including `unit_address_vs_reg`, `reg_format`, and
+`avoid_default_addr_size`. The log reports examples in reserved-memory,
+debug-snapshot, camera sensor-mode, touchscreen I2C, and SPI touchscreen
+overlay nodes. These warnings are kept separate from Kconfig and MODPOST.
+
+No DTB/DTBO source or installer behavior is changed in Run #42 solely to
+silence warnings. Each warning must be mapped to its source node and checked
+against the relevant parent address/size-cell declarations and overlay
+binding before any repair. A warning may be legacy schema/style debt, but
+`reg_format` can also indicate an actual cell-width mismatch; it must not be
+dismissed without that inspection.
+
+### SFR table lifetime — corrected analysis and repair
+
+The Run #41 source inventory found only in-tree callers of
+`cmucal_get_sfr_node()` in `drivers/soc/samsung/cal-if/ra.c`. They are
+inside init-time helpers and `ra_init()`. The Exynos9610 definitions of
+`cmucal_sfr_block_list`, `cmucal_sfr_list`, and
+`cmucal_sfr_access_list` are all marked `__initdata`.
+
+The prior Run #38/#39 repair removed `__init` from
+`cmucal_get_sfr_node()` but retained its GPL export. That made the lookup
+function resident while the arrays it returns pointers into are discarded
+after init. This leaves a lifetime mismatch for any post-init caller of the
+exported API. The previous MODPOST fix therefore was incomplete from the
+data-lifetime perspective.
+
+**Run #42 repair:** make `cmucal_get_sfr_node()` init-only again, remove its
+GPL export because no in-tree non-init consumer exists, and annotate its
+header declaration consistently. Keep the three SFR tables in `__initdata`.
+This preserves their intended one-time initialization lifetime and avoids
+retaining several large static tables permanently. The workflow guard now
+checks the function/declaration lifetime, absence of the export, and all
+three init-only data definitions. Android 12 build and MODPOST validation
+must pass before this repair is considered validated. External modules relying
+on this export would need a separately designed resident API; do not expose
+pointers to init-only storage.
+
+### SM5713 review status
+
+Run #41's static guards passed for charger resource ownership and reverse
+cleanup, fuel-gauge resource cleanup, MFD/IRQ lifecycle, and MUIC/fuel-gauge
+I2C error propagation. These are source-regression checks, not probe-failure
+injection or physical charging tests. Do not alter charging voltage/current
+limits, fuel-gauge calibration, or thermal policy in this audit.
+
+### Run #42 acceptance gates
+
+- [x] Confirm Run #41 branch head and successful job/step records.
+- [x] Inspect the actual SFR table definitions and in-tree lookup call sites.
+- [x] Identify that the exported resident lookup could return pointers into
+  `__initdata` arrays.
+- [ ] Verify checksum manifest paths in a fresh uploaded artifact.
+- [ ] Verify the corrected SFR lifetime guard and Android 12 MODPOST build.
+- [ ] Map each DTC warning to its exact DTS/DTSI source and parent cell
+  declarations; no blanket warning suppression.
+- [ ] Continue manual SM5713 caller/error-path review and test on hardware.
+- [ ] Physical Galaxy A50 boot/runtime validation remains outstanding.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+No protected baseline or default branch changes, pull request, force push,
+DTB/DTBO modification, DTBO partition write, charging-setting change, or
+SELinux-default change is authorized or performed by this audit.

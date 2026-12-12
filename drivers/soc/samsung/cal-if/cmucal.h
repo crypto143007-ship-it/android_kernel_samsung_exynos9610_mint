@@ -3,6 +3,7 @@
 
 #include <linux/types.h>
 #include <linux/kernel.h>
+#include <linux/init.h>
 #include "vclk.h"
 
 struct dentry;
@@ -631,7 +632,7 @@ struct cmucal_clkout {
 
 extern unsigned int cmucal_get_list_size(unsigned int type);
 extern void *cmucal_get_node(unsigned int id);
-extern void *cmucal_get_sfr_node(unsigned int id);
+extern void *__init cmucal_get_sfr_node(unsigned int id);
 extern unsigned int cmucal_get_id(char *name);
 extern unsigned int cmucal_get_id_by_addr(unsigned int addr);
 extern void (*cal_data_init)(void);

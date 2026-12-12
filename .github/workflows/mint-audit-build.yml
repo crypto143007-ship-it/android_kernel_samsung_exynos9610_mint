@@ -325,9 +325,13 @@ jobs:
           ra_header = Path("drivers/soc/samsung/cal-if/ra.h").read_text()
           vclk = Path("drivers/soc/samsung/cal-if/vclk.c").read_text()
 
-          assert "void *cmucal_get_sfr_node(unsigned int id)" in cmucal
-          assert "void * __init cmucal_get_sfr_node" not in cmucal
-          assert "EXPORT_SYMBOL_GPL(cmucal_get_sfr_node);" in cmucal
+          assert "void * __init cmucal_get_sfr_node(unsigned int id)" in cmucal
+          assert "EXPORT_SYMBOL_GPL(cmucal_get_sfr_node);" not in cmucal
+          sfr_data = Path("drivers/soc/samsung/cal-if/exynos9610/cmucal-sfr.c").read_text()
+          for table in ("cmucal_sfr_block_list", "cmucal_sfr_list", "cmucal_sfr_access_list"):
+              assert f"{table}[] __initdata" in sfr_data, f"{table} must remain init-only"
+          assert "#include <linux/init.h>" in Path("drivers/soc/samsung/cal-if/cmucal.h").read_text()
+          assert "extern void *__init cmucal_get_sfr_node(unsigned int id);" in Path("drivers/soc/samsung/cal-if/cmucal.h").read_text()
 
           assert "int __init ra_init(void)" in ra
           assert "EXPORT_SYMBOL_GPL(ra_init);" not in ra
@@ -398,7 +402,9 @@ jobs:
           done
           install -m 0644 .config out/kernel.config
           grep -E '^(CONFIG_ARM64=|CONFIG_ARCH_EXYNOS=|CONFIG_ARCH_EXYNOS9=|CONFIG_EXYNOS9610_ACPM=|CONFIG_BATTERY_SAMSUNG_V2=|CONFIG_CHARGER_SM5713=|CONFIG_MUIC_SM5713=|CONFIG_ZRAM=|CONFIG_ZRAM_DEF_COMP=|CONFIG_SECURITY_SELINUX=|CONFIG_ALWAYS_PERMIT=|CONFIG_DEBUG_SECTION_MISMATCH=)' out/kernel.config > out/kernel-config-summary.txt
-          sha256sum out/boot.img out/*.zip out/kernel.config > out/SHA256SUMS
+          packages=(out/*.zip)
+          test "${#packages[@]}" -gt 0
+          (cd out && sha256sum boot.img ./*.zip kernel.config > SHA256SUMS)
 
       - name: Upload kernel image and package
         uses: actions/upload-artifact@v4
