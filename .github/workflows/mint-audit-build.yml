@@ -158,7 +158,8 @@ jobs:
           assert "fuelgauge->jig_irq_requested = true;" in source
           assert "fuelgauge->isr_work_initialized = true;" in probe
           assert "fuelgauge->fuel_alert_wake_lock_initialized = true;" in probe
-          assert "if (!fuelgauge->jig_irq_requested)" in source
+          assert "!fuelgauge->jig_irq_requested" in source
+          assert "fuelgauge->pdata->jig_gpio &&" in source
           assert "sm5713_fuelgauge_release_resources(fuelgauge);" in probe
           assert "sm5713_fuelgauge_release_resources(fuelgauge);" in remove
           assert "platform_set_drvdata(pdev, NULL);" in remove
