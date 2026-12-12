@@ -220,6 +220,40 @@ jobs:
           print("SM5713 MFD client, IRQ/PM ownership, and I2C block-read guards passed")
           PY
 
+      - name: Guard SM5713 MUIC and fuel-gauge I2C error propagation
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          muic = Path("drivers/muic/sm5713-muic.c").read_text()
+          fuelgauge = Path("drivers/battery_v2/sm5713_fuelgauge.c").read_text()
+
+          read_start = muic.index("int sm5713_i2c_read_byte")
+          write_start = muic.index("int sm5713_i2c_write_byte", read_start)
+          guaranteed_start = muic.index("static int sm5713_i2c_guaranteed_wbyte", write_start)
+          read_fn = muic[read_start:write_start]
+          write_fn = muic[write_start:guaranteed_start]
+
+          assert "u8 value = 0;" in read_fn
+          assert "int ret = 0;" in read_fn
+          assert "ret = sm5713_read_reg(client, command, &value);" in read_fn
+          assert "if (!ret)" in read_fn
+          assert "return ret;" in read_fn
+          assert "return value;" in read_fn
+          assert "while (ret < 0 && retry < 10)" in write_fn
+          assert "if (ret < 0)" in write_fn
+          assert "return ret;" in write_fn
+
+          id_start = fuelgauge.index("static int sm5713_get_device_id")
+          id_end = fuelgauge.index("\n}", id_start) + 2
+          id_fn = fuelgauge[id_start:id_end]
+          assert "if (ret < 0)" in id_fn
+          assert "return ret;" in id_fn
+          assert id_fn.index("if (ret < 0)") < id_fn.index("sm5713_device_id = ret;")
+          assert "static unsigned int sm5713_get_device_id" not in fuelgauge
+          print("SM5713 MUIC and fuel-gauge I2C error-propagation guards passed")
+          PY
+
       - name: Test AOSP ramdisk fstab staging
         run: |
           set -euo pipefail

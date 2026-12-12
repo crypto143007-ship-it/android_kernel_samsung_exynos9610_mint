@@ -806,3 +806,65 @@ The next commit adds:
 
 No default-branch commit, pull request, force push, DTBO write, charging-limit
 change, or SELinux-default change was made.
+
+
+## SM5713 MUIC and fuel-gauge I2C error propagation — repair staged
+
+### Run #34 — verified completion
+
+GitHub Actions run `48948632984` (workflow run #34) completed with
+conclusion `success` on `audit/mint-kernel-audit`, commit
+`e01de07f0e09a8d4eaaaabd081f682152ff65592`.
+
+The single workflow job completed successfully. All substantive steps passed,
+including the charger, fuel-gauge, MFD lifecycle guards, Android 12 kernel
+compilation, and artifact upload.
+
+Artifact `mint-a50-audit-permissive-oneui12`, ID `16605769042`, was
+uploaded at 41,226,653 bytes. GitHub reports SHA-256
+`6024999057a7a48b0add0487ac10d57c72550042074c7bb9bae6e522aee2b433`.
+Independent download and archive inspection are still required.
+
+### Additional source findings
+
+At the Run #34 branch HEAD, source review confirmed:
+
+- `sm5713_i2c_read_byte()` stored the status from `sm5713_read_reg()`
+  in an unsigned byte and tested that byte for a negative value. This made
+  the negative-error test ineffective.
+- `sm5713_i2c_write_byte()` retried indefinitely on persistent write errors.
+  Its attempted negative check also used an unsigned byte readback.
+- `sm5713_get_device_id()` returned `unsigned int` even though its source
+  I2C read can return a negative errno. Its caller's negative check was
+  therefore ineffective.
+
+### Repair staged for CI
+
+The MUIC read helper now keeps I2C status in an `int`, retries a bounded
+number of times, returns a negative errno on failure, and returns the register
+byte only on success.
+
+The MUIC write helper now bounds retries and preserves the final negative
+I2C error rather than looping indefinitely.
+
+The fuel-gauge device-ID helper now returns `int`, propagates read errors
+before updating the cached device ID, and preserves successful device-ID
+values and calibration behavior.
+
+A dedicated CI regression guard covers these changes. No charging-current
+or voltage limits, fuel-gauge calibration, DT hardware values, or SELinux
+defaults are changed.
+
+### Validation still required
+
+- [ ] MUIC/fuel-gauge source guard and shell checks.
+- [ ] Android 12 compilation and artifact upload for this repair.
+- [ ] Identify the two outstanding MODPOST section-mismatch symbols using
+  a diagnostic build.
+- [ ] Complete the remaining SM5713 I2C caller audit, separating critical
+  initialization/measurement operations from best-effort accesses.
+- [ ] Probe-failure injection and physical Galaxy A50 regression testing.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+No default-branch commit, pull request, force push, charging-limit change,
+DTBO write, or SELinux-default change was made.

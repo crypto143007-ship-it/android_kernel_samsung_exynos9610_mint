@@ -1560,10 +1560,17 @@ static int sm5713_abnormal_reset_check(struct sm5713_fuelgauge_data *fuelgauge)
 	return 0;
 }
 
-static unsigned int sm5713_get_device_id(struct sm5713_fuelgauge_data *fuelgauge)
+static int sm5713_get_device_id(struct sm5713_fuelgauge_data *fuelgauge)
 {
 	int ret;
+
 	ret = sm5713_read_word(fuelgauge->i2c, SM5713_FG_REG_DEVICE_ID);
+	if (ret < 0) {
+		pr_err("%s: failed to read SM5713 device ID: %d\n",
+			__func__, ret);
+		return ret;
+	}
+
 	sm5713_device_id = ret;
 	pr_info("%s: SM5713 device_id = 0x%x\n", __func__, ret);
 

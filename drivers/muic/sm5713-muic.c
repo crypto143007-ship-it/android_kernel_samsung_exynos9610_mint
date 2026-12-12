@@ -178,55 +178,54 @@ void sm5713_print_reg_dump(struct sm5713_muic_data *muic_data)
 
 int sm5713_i2c_read_byte(struct i2c_client *client, u8 command)
 {
-	u8 ret = 0;
+	u8 value = 0;
+	int ret = 0;
 	int retry = 0;
 
-	sm5713_read_reg(client, command, &ret);
-
-	while (ret < 0) {
+	do {
+		ret = sm5713_read_reg(client, command, &value);
+		if (!ret)
+			break;
+		if (retry >= 10) {
+			pr_err("[%s:%s] reg(0x%x) read failed: %d\n",
+				MUIC_DEV_NAME, __func__, command, ret);
+			return ret;
+		}
 		pr_info("[%s:%s] reg(0x%x), retrying...\n",
 			MUIC_DEV_NAME, __func__, command);
-		if (retry > 10) {
-			pr_err("[%s:%s] retry failed!!\n",
-					MUIC_DEV_NAME, __func__);
-			break;
-		}
 		msleep(100);
-		sm5713_read_reg(client, command, &ret);
 		retry++;
-	}
+	} while (1);
 
 #ifdef DEBUG_MUIC
-	sm5713_reg_log(command, ret, retry << 1 | READ);
+	sm5713_reg_log(command, value, retry << 1 | READ);
 #endif
-	return ret;
+	return value;
 }
 
 int sm5713_i2c_write_byte(struct i2c_client *client,
 			u8 command, u8 value)
 {
-	int ret = 0;
+	int ret;
 	int retry = 0;
-	u8 written = 0;
 
 	ret = sm5713_write_reg(client, command, value);
-
-	while (ret < 0) {
+	while (ret < 0 && retry < 10) {
 		pr_info("[%s:%s] reg(0x%x), retrying...\n",
 			MUIC_DEV_NAME, __func__, command);
-		sm5713_read_reg(client, command, &written);
-		if (written < 0)
-			pr_err("[%s:%s] reg(0x%x)\n",
-				MUIC_DEV_NAME, __func__, command);
 		msleep(100);
 		ret = sm5713_write_reg(client, command, value);
 		retry++;
 	}
+	if (ret < 0)
+		pr_err("[%s:%s] reg(0x%x) write failed: %d\n",
+			MUIC_DEV_NAME, __func__, command, ret);
 #ifdef DEBUG_MUIC
 	sm5713_reg_log(command, value, retry << 1 | WRITE);
 #endif
 	return ret;
 }
+
 static int sm5713_i2c_guaranteed_wbyte(struct i2c_client *client,
 			u8 command, u8 value)
 {
