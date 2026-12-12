@@ -548,3 +548,49 @@ No battery calibration, charging limits, voltage thresholds, or device-tree valu
 1. Add focused static guards for all nine getter paths and the dispatcher errno returns.
 2. Trigger the audit-branch GitHub Actions build and inspect the actual commit SHA used by the run.
 3. Continue the charger lifecycle repair only after the getter commit builds successfully.
+
+
+## SM5713 charger resource-lifecycle repair — implementation committed (2026-12-12)
+
+### Implementation commits
+
+- `240b7ef15b2ff557d388527c663b29df3bda39cc` — add explicit resource ownership tracking and a shared charger cleanup path.
+- `9efd086f834961d8dd0e92011ff1eeae8c051657` — quiesce IRQ handlers before delayed-work cancellation and power-supply teardown.
+
+Both commits are on `audit/mint-kernel-audit`; the branch head was verified as
+`9efd086f834961d8dd0e92011ff1eeae8c051657`. The changes are limited to
+`drivers/battery_v2/sm5713_charger.c` and
+`drivers/battery_v2/include/charger/sm5713_charger.h`.
+
+### Implemented source changes
+
+- Added ownership flags for the six probe-time IRQs, dynamic AICL IRQ,
+  delayed work, wake lock, and sysfs attributes.
+- Added a common reverse-order cleanup routine for probe failures and remove.
+- Replaced NULL-only power-supply registration checks with
+  `IS_ERR_OR_NULL()` and `PTR_ERR()` handling.
+- Added a guard against repeatedly requesting the dynamic AICL IRQ.
+- Removes the created sysfs attribute before tearing down the charger supply.
+- Frees only successfully requested IRQs; `free_irq()` synchronizes handlers
+  before delayed-work cancellation and state release.
+- Cancels delayed AICL work, destroys the initialized wake lock and workqueue,
+  clears platform driver data, destroys the mutex, and frees charger state.
+- Keeps charger-current limits, charging formulas, voltage thresholds,
+  calibration, and device-tree hardware values unchanged.
+
+### Validation status
+
+- [x] Source changes committed to the isolated audit branch.
+- [x] Branch head and two-commit diff verified.
+- [ ] GitHub Actions static checks and Android 12 build for commit
+  `9efd086f834961d8dd0e92011ff1eeae8c051657`.
+- [ ] Review any compiler or static-check findings before marking lifecycle
+  repair validated.
+- [ ] Runtime probe-failure injection and IRQ/work teardown testing.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+- [ ] Physical Galaxy A50 charge, OTG, thermal, and removal/reprobe testing
+  remains mandatory.
+
+The latest observed successful CI result is Run #25 for the earlier commit
+`830bdd2775b360b127dda528c466f8ae7a995303`; it does not validate these
+lifecycle changes. No default-branch commit or pull request was created.
