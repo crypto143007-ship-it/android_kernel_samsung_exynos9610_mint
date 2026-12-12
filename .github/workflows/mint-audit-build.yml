@@ -254,6 +254,29 @@ jobs:
           print("SM5713 MUIC and fuel-gauge I2C error-propagation guards passed")
           PY
 
+      - name: Guard SM5713 fuel-gauge IOCV history bounds
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          source = Path("drivers/battery_v2/sm5713_fuelgauge.c").read_text()
+          start = source.index("int sm5713_fg_calculate_iocv(")
+          end = source.index("\\n}", start)
+          function = source[start:end]
+
+          for buffer in ("lb_v_buffer", "lb_i_buffer", "cb_v_buffer", "cb_i_buffer"):
+              assert f"int {buffer}[FG_INIT_B_LEN+1]" in function, f"{buffer} size changed"
+
+          bounds = "if (roop_max < 3 || roop_max > FG_INIT_B_LEN)"
+          assert bounds in function, "IOCV history lower/upper bounds missing"
+          guard_start = function.index(bounds)
+          guard = function[guard_start:guard_start + 260]
+          assert "return -EINVAL;" in guard, "invalid IOCV history must fail closed"
+          assert "roop_max = (history_status & 0x000F);" in function
+          assert function.index(bounds) < function.index("for (i = roop_start; i < roop_start + roop_max; i++)"), "history must be validated before array/register iteration"
+          print("SM5713 IOCV history bounds and fail-closed regression guard passed")
+          PY
+
       - name: Inventory SM5713 I2C callers for manual error-path audit
         run: |
           python3 - <<'PY'
