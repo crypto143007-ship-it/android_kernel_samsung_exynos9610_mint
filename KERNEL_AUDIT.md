@@ -1001,3 +1001,81 @@ behavior, DTBO handling, or SELinux defaults are changed by this repair.
 This source repair is not considered build-validated until the fresh Actions
 run completes successfully and its MODPOST output is checked. No default
 branch was modified, no pull request was opened, and no force push was used.
+
+## Run #39 — MODPOST repair build and artifact audit (2026-12-12)
+
+### Exact GitHub Actions result
+
+Run #39 (48972842244) completed with conclusion success on audit/mint-kernel-audit,
+commit 817a50beb1831849e6b2434948837f1f877d4e07.
+
+The workflow job completed successfully. The dedicated MODPOST lifetime guard
+passed, Android 12 / One UI compilation completed, and artifact upload succeeded.
+The build log contains MODPOST vmlinux.o and MODPOST 0 modules; neither of the
+two previously diagnosed section mismatch warnings appeared in the complete job log.
+
+The build is kernel 4.14.357, Android 12, One UI variant, A50 target.
+The CI log reports KernelSU-enabled: false. This is not a KernelSU-enabled build.
+
+### Artifact inspection
+
+Artifact mint-a50-audit-permissive-oneui12, ID 16616358086, was downloaded.
+GitHub's artifact SHA-256 is
+a84d6e3f65b912e513ca2dd42389216d21f648233a495c4c862fc53d99ed858f.
+The downloaded ZIP passed unzip -t.
+
+The artifact contains out/boot.img and
+out/MintBeta-39.A12.OneUI4-Permissive_A50.CI.zip.
+
+- boot.img SHA-256:
+  e757c8007b94fc8e812a9a87ec6cf615daf44587a5eef2780e5b2273bfba5b94
+- Installer ZIP SHA-256:
+  e6369753b137d4d94d6c91568ea8ca90f6304d61fd2207768c82469a316286f4
+
+Both archives passed integrity checks. The boot image is recognized as an
+Android boot image with 2048-byte page size, board identifier
+SRPRL05B007KU, Android version metadata 12.0.0, security patch metadata
+2022-09, and command line androidboot.selinux=permissive loop.max_part=7.
+
+The installer ZIP contains the kernel Image, DTB, AnyKernel installer,
+ramdisk payloads, and support files. Its AnyKernel script targets the A50
+boot partition and calls flash_generic dtb; it does not call a DTBO flashing
+operation. The installer package contains dtb.img, not dtbo.img. The Run #39
+commit changed the workflow, audit log, cmucal.c, and ra.c; it did not modify
+tracked DTB/DTBO source files.
+
+These checks establish artifact integrity and metadata, not device bootability,
+installation safety, or runtime behavior. Do not install this artifact as a
+substitute for the pending device-compatibility review.
+
+### Configuration audit gap discovered
+
+The workflow's artifact upload list included hidden root-level .config, but
+include-hidden-files: false caused GitHub to omit it. The actual downloaded
+artifact contains only the two files listed above. Therefore the final resolved
+Kconfig state could not be independently inspected from Run #39's artifact.
+
+The build log also records Kconfig override warnings for KNOX_NCM, DEBUG_KERNEL,
+DEBUG_SECTION_MISMATCH, and ALWAYS_PERMIT, including ALWAYS_PERMIT changes
+choice state. These did not fail the build, but the final resolved values must
+be captured before deciding which warnings are expected and which merit cleanup.
+
+### Run #40 gate
+
+- [x] Verify exact Run #39 commit, job and successful step results.
+- [x] Download and integrity-test the outer artifact and installer ZIP.
+- [x] Verify boot image format, page size, board metadata and command line.
+- [x] Confirm the two original MODPOST section mismatch warnings are absent.
+- [x] Confirm Run #39 did not modify tracked DTB/DTBO source files.
+- [ ] Export the final resolved .config under a non-hidden artifact name.
+- [ ] Add a checksum manifest for boot image, installer and resolved config.
+- [ ] Assert essential A50, Exynos9610, SM5713, ZRAM/LZ4 and permissive
+  configuration values against the resolved config.
+- [ ] Review the Kconfig override warnings using the captured final config.
+- [ ] Complete source-level clock, charger, MUIC and fuel-gauge regression
+  review; the successful compile is not a hardware runtime test.
+- [ ] Physical Galaxy A50 boot/runtime validation remains outstanding.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+No default-branch commit, pull request, force push, DTBO modification,
+charging-setting change, or SELinux-default change was made.
