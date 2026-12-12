@@ -198,7 +198,26 @@ jobs:
           assert "mutex_destroy(&sm5713->irqlock);" in teardown
           assert "if (sm5713->irq_descs_allocated)" in teardown
           assert "if (sm5713->irqlock_initialized)" in teardown
-          print("SM5713 MFD I2C-client and IRQ lifecycle guards passed")
+
+          bulk_start = core.index("int sm5713_bulk_read")
+          bulk_end = core.index("EXPORT_SYMBOL_GPL(sm5713_bulk_read)", bulk_start)
+          bulk_read = core[bulk_start:bulk_end]
+          assert "if (ret != count)" in bulk_read
+          assert "return -EIO;" in bulk_read
+
+          suspend_start = core.index("static int sm5713_suspend")
+          resume_start = core.index("static int sm5713_resume")
+          freeze_start = core.index("static int sm5713_freeze")
+          restore_start = core.index("static int sm5713_restore")
+          suspend = core[suspend_start:resume_start]
+          resume = core[resume_start:core.index("#else", resume_start)]
+          freeze = core[freeze_start:restore_start]
+          restore = core[restore_start:core.index("#endif", restore_start)]
+          assert "if (sm5713->irq_requested)" in suspend and "disable_irq(sm5713->irq)" in suspend
+          assert "if (sm5713->irq_requested)" in resume and "enable_irq(sm5713->irq)" in resume
+          assert "if (sm5713->irq_requested)" in freeze and "disable_irq(sm5713->irq)" in freeze
+          assert "if (sm5713->irq_requested)" in restore and "enable_irq(sm5713->irq)" in restore
+          print("SM5713 MFD client, IRQ/PM ownership, and I2C block-read guards passed")
           PY
 
       - name: Test AOSP ramdisk fstab staging

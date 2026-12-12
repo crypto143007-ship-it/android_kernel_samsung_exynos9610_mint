@@ -731,3 +731,78 @@ or SELinux defaults were changed.
 - [ ] Android 17 / One UI 9 compatibility remains unverified.
 
 The MFD changes are not considered validated until the next Actions run passes.
+
+
+## SM5713 MFD validation — Run #33 passed; PM and I2C follow-up (2026-12-12)
+
+### Run #33 — exact result and artifacts verified
+
+GitHub Actions run `48947050432` (workflow run #33) completed with
+conclusion `success` on audit branch `audit/mint-kernel-audit`, commit
+`f96f8f6bc32cc2184ea1fc3947ce75979a3833ee`.
+
+All 11 substantive steps passed, including the charger, fuel-gauge, and MFD
+lifecycle guards, AOSP ramdisk staging, Android 12 kernel compilation,
+boot-image/package generation, and artifact upload.
+
+Artifact `mint-a50-audit-permissive-oneui12`, ID `16605467334`, was
+downloaded and independently checked. Its SHA-256 is
+`25c3666de60b28c0c4bb89a5a44071ee45366368b64467ed824f1b3ab912bff1`.
+The archive contains `out/boot.img` and
+`out/MintBeta-33.A12.OneUI4-Permissive_A50.CI.zip`.
+The inner ZIP contains the kernel `Image`, `dtb.img`, AnyKernel installer,
+and AOSP/One UI ramdisk payloads. The boot image is recognized as an Android
+boot image with 2048-byte page size and permissive SELinux command line.
+
+Inner SHA-256 values:
+- boot.img: `3169ec754abc07bbdd5c93c3b5e56e0bac8bd65f979f5fb2df301ad0081e4405`
+- kernel ZIP: `a7a2059c21c3d562bb1ec434143251067d99d07d76eaeb820416fbc0d95546dd`
+
+This proves artifact integrity and package structure, not device installation,
+bootability, or runtime behavior.
+
+### Compiler findings
+
+The build emitted defconfig override warnings (including KNOX_NCM,
+DEBUG_KERNEL, and ALWAYS_PERMIT), device-tree compiler warnings, and two
+MODPOST section mismatches. The MODPOST output did not identify the symbols;
+a diagnostic build with CONFIG_DEBUG_SECTION_MISMATCH=y is still required
+to attribute them. Do not dismiss them as harmless based only on successful
+linking.
+
+### Follow-up defects confirmed by source review
+
+- The no-parent-IRQ path can leave `irq_requested` false, but suspend/resume
+  and hibernation freeze/restore previously called disable_irq/enable_irq
+  unconditionally. These callbacks must act only when the parent IRQ was
+  successfully requested.
+- `sm5713_bulk_read()` treated every non-negative SMBus block-read result as
+  success. The API returns the number of bytes read; a short positive transfer
+  could therefore be reported as a successful full read to the IRQ thread.
+- The A50 common device tree declares `sm5713,irq-gpio = <&gpa2 2 0>`.
+  No DT GPIO, charger current/voltage limit, calibration, or SELinux setting
+  is being changed in this follow-up.
+
+### Follow-up repair committed for validation
+
+The next commit adds:
+- `irq_requested` guards around parent IRQ wake/disable/enable operations in
+  suspend, resume, freeze, and restore.
+- Exact byte-count validation for SM5713 SMBus block reads, returning
+  `-EIO` for a short positive transfer while preserving negative bus errors.
+- CI source guards for both behaviors.
+
+### Remaining validation
+
+- [ ] Run #34 static guards and Android 12 compilation.
+- [ ] Inspect Run #34 compiler output and artifact/checksum.
+- [ ] Identify both MODPOST section-mismatch symbols using a diagnostic build.
+- [ ] Complete caller-by-caller review of SM5713 read/write error handling.
+- [ ] Probe-failure injection for dummy-client, GPIO, descriptor, and IRQ
+  acquisition boundaries.
+- [ ] Physical Galaxy A50 interrupt, charger, fuel-gauge, MUIC, OTG, and
+  thermal regression tests.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+No default-branch commit, pull request, force push, DTBO write, charging-limit
+change, or SELinux-default change was made.

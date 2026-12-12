@@ -99,6 +99,11 @@ int sm5713_bulk_read(struct i2c_client *i2c, u8 reg, int count, u8 *buf)
 #endif
 		return ret;
 	}
+	if (ret != count) {
+		pr_err("%s:%s short I2C block read: expected %d bytes, got %d\\n",
+			MFD_DEV_NAME, __func__, count, ret);
+		return -EIO;
+	}
 
 	return 0;
 }
@@ -457,10 +462,12 @@ static int sm5713_suspend(struct device *dev)
 	struct i2c_client *i2c = container_of(dev, struct i2c_client, dev);
 	struct sm5713_dev *sm5713 = i2c_get_clientdata(i2c);
 
-	if (device_may_wakeup(dev))
-		enable_irq_wake(sm5713->irq);
+	if (sm5713->irq_requested) {
+		if (device_may_wakeup(dev))
+			enable_irq_wake(sm5713->irq);
 
-	disable_irq(sm5713->irq);
+		disable_irq(sm5713->irq);
+	}
 
 	return 0;
 }
@@ -474,10 +481,12 @@ static int sm5713_resume(struct device *dev)
 	pr_info("%s:%s\n", MFD_DEV_NAME, __func__);
 #endif /* CONFIG_SAMSUNG_PRODUCT_SHIP */
 
-	if (device_may_wakeup(dev))
-		disable_irq_wake(sm5713->irq);
+	if (sm5713->irq_requested) {
+		if (device_may_wakeup(dev))
+			disable_irq_wake(sm5713->irq);
 
-	enable_irq(sm5713->irq);
+		enable_irq(sm5713->irq);
+	}
 
 	return 0;
 }
@@ -547,7 +556,8 @@ static int sm5713_freeze(struct device *dev)
 		sm5713_read_word(sm5713->fuelgauge, sm5713_dumpaddr_fuelgauge[i],
 				&sm5713->reg_fg_dump[i]);
 
-	disable_irq(sm5713->irq);
+	if (sm5713->irq_requested)
+		disable_irq(sm5713->irq);
 
 	return 0;
 }
@@ -558,7 +568,8 @@ static int sm5713_restore(struct device *dev)
 	struct sm5713_dev *sm5713 = i2c_get_clientdata(i2c);
 	int i;
 
-	enable_irq(sm5713->irq);
+	if (sm5713->irq_requested)
+		enable_irq(sm5713->irq);
 
 	for (i = 0; i < ARRAY_SIZE(sm5713_dumpaddr_charger); i++)
 		sm5713_write_reg(sm5713->charger, sm5713_dumpaddr_charger[i],
