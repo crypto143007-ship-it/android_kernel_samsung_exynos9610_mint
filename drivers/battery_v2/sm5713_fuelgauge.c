@@ -3651,6 +3651,9 @@ err_release:
 #if defined(CONFIG_OF)
 	kfree(fuelgauge->battery_data);
 #endif
+#if defined(CONFIG_BATTERY_AGE_FORECAST)
+	kfree(fuelgauge->pdata->age_data);
+#endif
 	mutex_destroy(&fuelgauge->fg_lock);
 err_free:
 	kfree(fuelgauge_data);
@@ -3671,6 +3674,9 @@ static int sm5713_fuelgauge_remove(struct platform_device *pdev)
 	platform_set_drvdata(pdev, NULL);
 #if defined(CONFIG_OF)
 	kfree(fuelgauge->battery_data);
+#endif
+#if defined(CONFIG_BATTERY_AGE_FORECAST)
+	kfree(fuelgauge->pdata->age_data);
 #endif
 	kfree(fuelgauge->pdata);
 	mutex_destroy(&fuelgauge->fg_lock);
