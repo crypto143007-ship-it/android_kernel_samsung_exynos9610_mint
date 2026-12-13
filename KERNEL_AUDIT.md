@@ -1404,3 +1404,479 @@ No kernel source, device-tree source, installer, charging policy, or SELinux
 default was changed for this Run #45 record. No protected/default branch was
 modified; no pull request, force push, DTBO partition write, or flashing was
 performed.
+
+## Run #47 — SM5713 semantic caller audit and repair specification (2026-12-13)
+
+### Baseline and scope
+
+Run #47 starts from Run #46 HEAD
+4c8c2856d5d292c58843aea921182145ec4a3f04 on
+audit/mint-kernel-audit. Its parent remains the Run #45 baseline
+54b7c0ace4212cc3213e70a78df201d9f65f0855. The Run #46 Actions
+workflow (Mint Audit - Static Checks and A50 Build, run
+49017008981) completed successfully.
+
+The repository default branch is ultimate-a50. Every Run #47 write is
+explicitly scoped to audit/mint-kernel-audit.
+
+The semantic review covered the shared MFD I2C helpers, MUIC byte wrappers,
+AFC/QC20 state machine, charger, charger-oper state machine, fuel gauge,
+MFD IRQ fan-out, Type-C/PD register layer, and SM5713 FLED/RGB LED callers.
+The camera flash integration file and the separate Type-C policy/PD message
+files contain no direct calls to the audited register helper families; the
+Type-C PHY access is concentrated in sm5713_typec.c.
+
+This is a source-level contract and caller audit. It is not I2C fault
+injection, an IC datasheet qualification, a charging test, or a physical
+Galaxy A50 test.
+
+### Verified helper contracts
+
+drivers/mfd/sm5713_core.c establishes these contracts:
+
+| Helper | Success | Failure / caller obligation |
+| --- | --- | --- |
+| sm5713_read_reg() | 0; byte written through dest | Negative errno; dest must not be consumed |
+| sm5713_read_word() | Register word returned directly, including valid zero | Negative errno; test < 0, not == 0 |
+| sm5713_write_reg() | Non-negative SMBus result | Negative errno |
+| sm5713_write_word() | 0 | Negative errno |
+| sm5713_bulk_read() | 0 only when the full requested byte count is read | Negative errno or -EIO on short read |
+| sm5713_update_reg() | Non-negative result | Negative errno; initial read is checked before any derived write |
+
+The shared byte/word helpers retry the underlying SMBus operation three
+times. sm5713_update_reg() is a positive pattern to preserve: it does not
+construct or write a new value if its prerequisite read fails.
+
+The MUIC wrapper contract in drivers/muic/sm5713-muic.c is distinct:
+sm5713_i2c_read_byte() returns a byte value on success or a negative errno
+after its retry loop; sm5713_i2c_write_byte() returns a non-negative write
+result or a negative errno. Callers must preserve the signed int result
+until checking it.
+
+sm5713_i2c_guaranteed_wbyte() is not a reliable verified-write contract.
+It loops while the readback differs from the requested byte, but a negative
+readback is treated only as a mismatch. When its retry limit is reached it
+returns the most recent write result, which can be non-negative even though
+the readback was never verified. A later repair must distinguish write
+completion from readback verification without changing register policy.
+
+The separate Type-C PHY helpers in drivers/usb/typec/sm5713/sm5713_typec.c
+have these contracts:
+
+- sm5713_usbpd_read_reg(): 0 and valid dest on success; negative errno on
+  failure; destination is not valid on failure.
+- sm5713_usbpd_write_reg(): non-negative SMBus result on success; negative
+  errno on failure.
+- sm5713_usbpd_multi_write(): returns 0 on non-negative block-write
+  completion, negative errno on failure.
+- sm5713_usbpd_multi_read(): returns a negative errno on SMBus failure,
+  but currently returns 0 for any non-negative byte count. Unlike
+  sm5713_bulk_read(), it does not require ret == count. A short block
+  read can therefore be reported as success with only part of the buffer
+  populated. This is a confirmed helper-contract defect and a separate
+  Run #48 repair candidate.
+
+### Source inventory and caller classifications
+
+The branch source inventory found the following helper-reference groups.
+Counts are source-line matches and include helper definitions where noted;
+they are navigation counts, not a count of unique runtime transactions.
+
+- sm5713-muic.c: 84 byte/core-helper references.
+- sm5713-muic-afc.c: 40 MUIC byte-helper references.
+- sm5713_charger.c: 50 charger helper references.
+- sm5713_charger_oper.c: 22 charger helper references.
+- sm5713_fuelgauge.c: exactly 106 sm5713_read_word() and 105
+  sm5713_write_word() call references.
+- sm5713-irq.c: 10 shared I2C helper references.
+- sm5713_typec.c: 63 read-helper, 89 write-helper, 5 multi-read-helper,
+  and 4 multi-write-helper references, including the four helper definitions.
+- leds-sm5713-rgb.c: 7 shared helper references.
+- leds-sm5713-fled.c: 5 shared helper references.
+
+#### MUIC byte access
+
+Confirmed error-consumption paths:
+
+- sm5713_get_vbus_value() reads INTMASK2, INT2, VBUS voltage bytes and
+  later performs voltage arithmetic without validating every read. The
+  existing retry timeout returns 0; preserve that behavior only where it
+  is an intentional documented fallback, not as a substitute for checking
+  negative errno.
+- set_manual_sw() logs a failed CFG1 read but continues bit operations and
+  may write a derived value.
+- sm5713_set_afc_ctrl_reg() in sm5713-muic-afc.c logs a failed AFCCNTL
+  read but continues bit manipulation and may write a derived value.
+- sm5713_muic_BCD_rescan() derives and writes REVID2 bits from an unchecked
+  read.
+- sm5713_muic_bc12_retry_check() classifies the accessory using unchecked
+  interrupt, charger-type and VBUS reads.
+- sm5713_muic_get_jig_status() consumes DEVICETYPE2 without checking a
+  negative result before testing JIG bits.
+- sm5713_muic_if_check_usb_killer() performs INTMASK1 and USB-killer
+  enable read-modify-write operations, then makes a detection decision from
+  unchecked INT1/DEVICETYPE2 reads. Its cleanup writes also need independent
+  error reporting.
+- sm5713_muic_detect_dev() uses unchecked DEVICETYPE1/2, CNTL, MANUAL_SW,
+  AFCCNTL and VBUS reads to determine accessory state.
+- sm5713_muic_reg_init() performs multiple unchecked reads, derives
+  AFC_CNTL2 and CNTL writes from them, ignores write results, and returns
+  its initially zero ret. Probe therefore cannot learn that the register
+  initialization sequence failed.
+- sm5713_muic_debug_reg_log() stores signed read results in u8 diagnostic
+  slots; failures are rendered as truncated values rather than unavailable
+  registers.
+- sm5713_read_reg_dump() reuses one u8 value across reads and ignores
+  each return code, so a failed read can print the preceding register's
+  value as if it belonged to the failed register.
+
+Passing or distinct cases:
+
+- sm5713_init_rev_info() checks the DeviceID read before updating vendor
+  and version fields.
+- sm5713_muic_get_adc() returns the signed helper result to its caller;
+  its callers must retain and check that result.
+- sm5713_muic_show_mansw() checks for a negative read before formatting.
+- set_com_sw() reads MANUAL_SW for logging but writes a fixed requested
+  switch value rather than a value derived from the read. Its read is not a
+  read-modify-write prerequisite; the write result is checked and logged.
+- The old set_ctrl_reg() and sm5713_dcd_rescan() implementations are inside
+  #if 0 blocks and are not active call paths. They must not be counted as
+  live defects or used as evidence of runtime behavior.
+
+#### AFC/QC20 state machine
+
+The following active paths contain unchecked reads or unchecked dependent
+operations:
+
+- muic_disable_afc() consumes AFCTXD without checking the read result.
+- muic_get_vbus_value() does not check INTMASK2, INT2, VBUS_VOLTAGE1 or
+  VBUS_VOLTAGE2 reads before bit tests and voltage arithmetic.
+- muic_afc_prepare_work() uses an unchecked AFCCNTL read for QC20 field
+  construction. Its AFC branch also uses unchecked INTMASK2, INT2,
+  AFCSTATUS and AFCTXD reads during negotiation and voltage classification.
+- sm5713_afc_ta_attach() logs negative REVID1/AFCSTATUS reads but continues
+  VBUS and AFC state decisions.
+- sm5713_afc_ta_accept() uses an unchecked DEVICETYPE1 read to select the
+  next VBUS-read path.
+- sm5713_afc_vbus_update() performs VBUS voltage arithmetic and AFC/QC20
+  classification using unchecked VBUS1/VBUS2/DEVICETYPE1 reads; later
+  AFCCNTL/AFCTXD reads in the same state flow also need explicit checks.
+- sm5713_afc_multi_byte() logs failed AFC_RXD reads but can still select
+  one of the failed values and write it to AFCTXD.
+- sm5713_afc_error() reads AFCSTATUS, DEVICETYPE1 and AFCCNTL without
+  consistently stopping before retry, QC20 field update or accessory-state
+  changes.
+- hv_muic_change_afc_voltage() compares a requested value against an
+  unchecked AFCTXD read.
+- muic_afc_retry_work() uses unchecked AFCSTATUS and VBUS-valid reads to
+  decide whether to detach or trigger DP reset.
+- sm5713_hv_muic_init_detect() uses AFCTASTATUS without checking the read
+  before starting AFC attach handling.
+
+The AFC/QC20 state sequence is now mapped at source level: charger readiness
+and TA attach, prepare-current wait, AFC or QC20 voltage request, accept/error
+handling, VBUS measurement/update, retry and fallback states, torch/flash
+voltage transitions, and CCIC abnormal-state retry. These paths need
+error-specific transitions; a negative errno must not be mistaken for an
+interrupt bit, register field, voltage or accessory type. Do not change the
+existing requested voltages, current limits, retry policy, or state ordering
+in the semantic-audit milestone.
+
+#### AFC/MUIC asynchronous lifetime finding
+
+sm5713_hv_muic_initialize() initializes the global AFC init work and the
+per-device delayed works afc_retry_work, afc_torch_work,
+afc_prepare_work, and (when enabled) ccic_afc_work. The MUIC probe also
+initializes bc12_retry_work when that configuration is enabled.
+
+sm5713_muic_remove() currently synchronously cancels debug_work, frees
+MUIC IRQs, destroys mutexes and frees muic_data, but does not synchronously
+cancel the AFC delayed works, global AFC init work, or BC1.2 retry work. The
+AFC work callbacks dereference afc_init_data/muic_data. The global
+afc_init_data pointer is also not cleared by the remove path. This is a
+confirmed source-level teardown/use-after-free risk if any of those works
+are pending or running during removal. It requires a dedicated lifecycle
+repair with a complete schedule/cancel audit and teardown-order regression
+guard; it is not repaired here.
+
+#### Charger and charger-oper
+
+Passing checked paths:
+
+- psy_chg_get_online(), psy_chg_get_status(), psy_chg_get_health(),
+  psy_chg_get_charge_type(), psy_chg_get_present(), and the four chg_get_*()
+  current/voltage getters check each prerequisite byte read and return its
+  negative errno.
+- aicl_work() checks its initial and loop status reads and checks the
+  current-reduction helper before using its result.
+- sm5713_charger_enable_aicl_irq() checks the INTMSK2 diagnostic read.
+
+Confirmed unchecked paths:
+
+- chg_set_input_current_limit() tests FACTORY1 bits after an unchecked
+  read. A failed read can select the wrong branch before VBUSCNTL update.
+- chg_print_regmap() ignores sm5713_bulk_read() status and prints a
+  zero-initialized or partially unavailable register map as if complete.
+- psy_chg_set_charging_enable() consumes STATUS2 without checking it
+  before watchdog-expiry handling.
+- sm5713_chg_set_property()'s CHARGE_CONTROL_LIMIT_MAX path consumes
+  STATUS2 without checking it before queuing AICL work.
+- chg_vbusuvlo_isr() uses FACTORY1 without checking the read before
+  bypass-mode detection.
+- chg_otgfail_isr() uses STATUS3 without checking the read before OTG
+  overcurrent notification and OTG disable.
+- sm5713_charger_shutdown() consumes FACTORY1 without checking it before
+  deciding whether to disable bypass mode.
+- Multiple void charger setters ignore sm5713_update_reg() failures.
+  The register helper itself is fail-safe, but callers cannot report or
+  coordinate a partially completed multi-register configuration.
+
+sm5713_charger_oper_get_vbus_voltage() uses unchecked STATUS1 and
+CHGCNTL10 reads around the VBUS measurement trigger; the latter enters
+voltage arithmetic. sm5713_charger_oper_en_factory_mode() uses unchecked
+STATUS3 before recording nENQ4 state and runs a multi-register write sequence
+without checking individual sm5713_update_reg() results. These are
+error-propagation concerns only; no factory-mode or charging policy is
+changed by this report.
+
+#### Fuel gauge
+
+The inventory confirms 106 word-read and 105 word-write call references.
+They are not 106 equivalent defects. The caller classes are:
+
+Passing or partly protected paths:
+
+- sm5713_fg_periodic_read() checks each word read and aborts its diagnostic
+  collection on failure.
+- sm5713_fg_calculate_iocv() checks the history-status read, validates
+  history count before indexing, and checks each LB/CB voltage/current read
+  before using it. Preserve the existing Run #43 IOCV bounds guard.
+- sm5713_get_device_id() checks the negative result before storing the ID.
+- sm5713_fg_alert_init() checks STATUS and CNTL reads and checks its
+  dependent writes.
+- sm5713_get_ocv(), sm5713_get_curr(), sm5713_get_temperature() and
+  sm5713_get_cycle() have explicit fallback values after failed reads.
+  Those fallbacks are existing behavior, not proof that all upstream
+  measurement paths are safe.
+- sm5713_fg_set_vempty() checks threshold writes; its subsequent reads are
+  diagnostic readback only and should be marked unavailable on error.
+
+Confirmed unchecked or incomplete paths:
+
+- sm5713_fg_check_reg_init_need() masks OP_STATUS without checking for a
+  negative word-read result. An I2C failure can be interpreted as an
+  initialization decision.
+- sm5713_voffset_cancel() uses AUX_STAT and VOLT_CAL results without
+  checking them before calibration-related calculations and writes. Because
+  it is void, its future recovery contract must be designed explicitly.
+- sm5713_get_vbat() uses AUX_STAT and BAT_PTT1 results without checking
+  them before mode decisions and possible writes. Its final VBAT fallback
+  does not protect these earlier control decisions.
+- sm5713_get_asoc() consumes AGING_CTRL, AGING_INFO, USER_RESERV_2 and
+  SOC_CYCLE without individual error checks before SOH calculations and
+  possible writes.
+- sm5713_adabt_full_offset() consumes DP_CSP_I_OFF, AUX_STAT and CURRENT
+  results without validating them before offset calculations and writes.
+- sm5713_get_full_chg_mq(), sm5713_meas_eq_dump(),
+  sm5713_meas_mq_suspend(), sm5713_meas_mq_resume(),
+  sm5713_meas_mq_start() and sm5713_meas_mq_dump() need distinct
+  error handling for measurement data versus measurement-state control.
+  In particular, failed AUX/Q_MEAS/Q_EST reads must not be treated as valid
+  MQ state or copied into dependent writes.
+- sm5713_abnormal_reset_check() masks RESET before checking for a negative
+  result and uses the initialization predicate to select reset handling.
+  Its CNTL read is also unchecked.
+- sm5713_fg_reg_init() ignores many configuration/table write results.
+  It checks selected later reads and the IOCV path, but it can still continue
+  after earlier essential configuration writes fail. Its final USER_RESERV_1
+  read is unchecked before version/error bits are written.
+- sm5713_fg_init() consumes USER_RESERV_1 without checking it before
+  evaluating the I2C_ERROR_REMAIN bit. The optional long-life Q_MAX read is
+  also unchecked. Initialization must not be declared complete if required
+  configuration or state cannot be established.
+- sm5713_fg_set_jig_mode_real_vbat() uses the AUX_STAT read without
+  checking it before changing real-VBAT mode.
+- sm5713_fg_reset_capacity_by_jig_connection() performs a word
+  read-modify-write on USER_RESERV_1 without checking the read.
+- sm5713_asoc_init() uses AGING_CTRL and USER_RESERV_2 reads without
+  checking them before state updates and possible writes.
+- sm5713_update_all_value() has an inline diagnostic OCV_STATE read and
+  two MISC read-modify-write paths that need error checks before writing.
+- sm5713_fg_test_read(), sm5713_fg_buffer_read() and
+  sm5713_fuelgauge_debugfs_show() are diagnostic paths. They currently
+  display failed reads as values; the debugfs path also stores the 16-bit
+  read result in a u8, truncating valid high bits and negative errors.
+- sm5713_get_soc() has an explicit 500 fallback for a failed SOC read,
+  but subsequently tests bit 15 of the negative ret value and can
+  overwrite the fallback with zero. The failure path must be separated from
+  valid SOC sign/status-bit interpretation.
+- Fuel-gauge shutdown and several setup/measurement helpers ignore write
+  errors. These writes must be classified by whether they are essential
+  configuration, best-effort diagnostics, or state transitions before a
+  repair is designed.
+
+#### MFD IRQ and shared interrupt handling
+
+sm5713_irq_thread() checks the byte INT_SOURCE read and checks charger and
+MUIC bulk-read returns before dispatching nested IRQs. The core bulk helper
+also rejects short reads. One diagnostic log currently prints irq_src
+before checking the read return, so the log can consume an uninitialized
+byte on failure.
+
+The fuel-gauge interrupt branch is not equivalently protected: it ignores
+both mask-write results and masks the direct sm5713_read_word() result into
+the IRQ byte without checking for a negative errno. It can dispatch a false
+FG interrupt bitmap after an I2C failure. sm5713_irq_init() and
+sm5713_irq_sync_unlock() also ignore mask-register write errors; their
+void IRQ-chip callback shape requires logging/recording policy rather than
+blind error returns.
+
+#### Type-C / USB-PD PHY
+
+The Type-C PHY helper layer has an independent error surface from the MFD
+helpers. In addition to the short-read defect in sm5713_usbpd_multi_read(),
+many callers ignore read or write status:
+
+- sm5713_set_dfp(), sm5713_set_ufp(), sm5713_set_src(),
+  sm5713_set_snk(), sm5713_set_detach(), and
+  sm5713_set_vconn_source() use unchecked read-modify-write inputs.
+- sm5713_adc_value_read() does not stop or mark its output invalid when
+  ADC_CTRL2 reads fail; sm5713_corr_sbu_volt_read() and
+  sm5713_vbus_adc_read() do not consistently propagate prerequisite
+  read/write failures.
+- sm5713_check_cc_state(), sm5713_notify_rp_current_level() and
+  sm5713_notify_rp_abnormal() use CC/PD status reads without checking
+  negative results before role/current notifications.
+- sm5713_usbpd_set_rp_scr_sel(), sm5713_protocol_layer_reset(),
+  sm5713_cc_state_hold_on_off(), sm5713_get_rx_buf_st(),
+  sm5713_src_transition_to_default(), and other role/state helpers
+  ignore read/write failures while changing CC/PD control state.
+- sm5713_poll_status() performs INT and STATUS multi-reads, overwrites
+  the first return value with the second, and does not reject either
+  failure before processing the buffers and generating state/IRQ events.
+- sm5713_receive_message() logs a failed header read but still consumes
+  the header; its RX_SRC read is also unchecked before setting message
+  origin. The object read path must stop before copying data on any
+  failed/short block read.
+- sm5713_usbpd_notify_attach() logs a failed CC_STATUS read but continues
+  into attach/role classification. sm5713_usbpd_check_rid() and
+  water-detection paths similarly consume unchecked status bytes.
+- sm5713_usbpd_reg_init() and several recovery/role paths issue sequences
+  of writes without checking each operation; a partial sequence must not
+  be represented as a successful mode transition.
+- sm5713_usbpd_debug_reg_log() is diagnostic and must distinguish
+  unavailable registers from valid values.
+
+sm5713_write_msg_header(), sm5713_write_msg_obj(),
+sm5713_send_msg(), sm5713_read_msg_header() and
+sm5713_read_msg_obj() do return transport errors to their callers. Their
+effective reliability still depends on fixing the multi_read() exact-length
+contract and ensuring the caller does not consume buffers after a failed
+header or object read.
+
+#### FLED and RGB LED callers
+
+leds-sm5713-fled.c uses sm5713_update_reg() for mode and current fields
+but ignores the returned status in its void setters. leds-sm5713-rgb.c
+ignores update/write results in mode, enable, reset, brightness and dimming
+operations. color_led_print_reg() ignores bulk-read status and can print
+unavailable register values. These are lower-priority accessory-output
+error-propagation paths, but they belong in the same complete helper audit.
+
+### Approved Run #48 repair specification
+
+The following is a repair specification, not authorization to edit source in
+Run #47. Repairs must be narrow, caller-specific, and preserve the existing
+hardware policy and successful-path register sequence.
+
+1. Read contract enforcement: retain signed results; check every read before
+   using its destination, bit mask, arithmetic, state decision or dependent
+   write. For word reads, use < 0; zero is valid data.
+2. Read-modify-write: do not write a derived register value after a failed
+   prerequisite read. Fixed-value writes that do not depend on a read must
+   be classified separately.
+3. Measurement fallback: preserve only explicitly documented existing
+   fallback behavior. Do not convert arbitrary I2C errors to 0, 4000 mV,
+   500 SOC, or a guessed voltage/current. Do not update averaged or cached
+   measurements from invalid data.
+4. Initialization: classify essential versus optional register writes.
+   Essential setup failure must stop initialization and prevent the
+   initialized flag from being asserted. Do not invent rollback sequences
+   for registers whose prior values are not known.
+5. IRQ handling: abort dispatch when the status source required for that
+   dispatch is invalid. Always release any temporary interrupt mask/lock
+   through a cleanup path; do not synthesize status bits from errno.
+6. Diagnostics: emit an explicit unavailable/error marker and preserve the
+   errno. Never reuse a prior register value or truncate a negative result
+   into an unsigned diagnostic byte.
+7. Multi-register sequences: define the partial-completion contract.
+   Propagate the first failure, record which writes may already have landed,
+   and use rollback only where the prior state is known and rollback itself
+   is safe.
+8. Type-C block reads: require the exact requested byte count in
+   sm5713_usbpd_multi_read() and return -EIO for a short read, matching the
+   core bulk-read contract.
+9. AFC/MUIC lifecycle: synchronously cancel all AFC init/delayed work and
+   optional BC1.2 retry work before destroying locks/freeing muic_data;
+   clear the global AFC data pointer only after workers are quiesced. Audit
+   every schedule site and probe-failure/remove/shutdown ordering first.
+10. Write-result propagation: convert or wrap void setters only where
+    their call graph can handle an error. Preserve required cleanup actions
+    even when an earlier write fails; do not let one failure skip mandatory
+    resource release.
+
+### Run #48 regression and validation matrix
+
+- Helper contract tests: byte read destination unchanged on failure; word
+  read negative errno distinct from valid zero; write helpers preserve
+  their documented success result; core and Type-C block reads reject
+  short transfers.
+- MUIC/AFC/QC20: inject failures at CFG1, AFCCNTL, INTMASK2, INT1/2,
+  DEVICETYPE1/2, AFCSTATUS, AFCTXD, VBUS1/2 and AFCTASTATUS. Assert no
+  derived write, voltage arithmetic, false accessory classification or
+  invalid AFC/QC20 transition follows.
+- Charger: inject FACTORY1, STATUS1/2/3, INTMSK2 and CHGCNTL10 failures.
+  Assert no false bypass/OTG/AICL action and preserve the already-checked
+  power-supply getter behavior.
+- Fuel gauge: inject OP_STATUS, AUX_STAT, VOLT_CAL, BAT_PTT1,
+  USER_RESERV_1/2, aging, Q_MEAS/Q_EST/Q_DUMP, SOC and IOCV history
+  failures. Assert no invalid calibration, capacity, reset, initialization
+  or MQ state write; preserve IOCV bounds and explicit fallback semantics.
+- MFD IRQ: inject INT_SOURCE, charger/MUIC block, FG status and mask-write
+  failures. Assert no nested IRQ dispatch from invalid source data.
+- Type-C/PD: inject CC_STATUS, STATUS, PD state, ADC, RX header/object,
+  INT and STATUS block failures. Assert no attach/role/VCONN/PD-message
+  state transition follows invalid data.
+- LED/FLED: inject update/write and diagnostic bulk-read failures; verify
+  errors are not silently represented as successful output changes.
+- AFC lifecycle: queue each delayed work item, begin remove, and verify
+  synchronous cancellation completes before mutex destruction/free; verify
+  no callback can dereference cleared/freed global or per-device data.
+- After each approved Run #48 repair group: add a narrowly scoped static
+  regression guard, run the Android 12 permissive One UI Actions build,
+  inspect full logs and artifact checksums. Build success is not physical
+  hardware validation.
+
+### Run #47 acceptance record
+
+- [x] Confirm repository, audit branch and exact Run #46 starting HEAD.
+- [x] Confirm Run #46 Actions success and parent relationship to Run #45.
+- [x] Verify shared byte/word/bulk/update helper contracts.
+- [x] Inventory MUIC, AFC/QC20, charger, charger-oper, fuel-gauge, MFD IRQ,
+  Type-C/PD, FLED and RGB helper callers.
+- [x] Classify existing checked paths separately from unchecked paths.
+- [x] Map AFC/QC20 state transitions and identify the missing MUIC work
+  cancellation/global-pointer teardown.
+- [x] Define caller-specific recovery rules and regression tests.
+- [x] Record a separate Run #48 repair specification without source edits.
+- [ ] Run #47 documentation commit and its push-triggered GitHub Actions
+  verification.
+- [ ] Physical Galaxy A50 fault-injection, charging, accessory and battery
+  runtime validation remain outstanding.
+- [ ] Android 17 / One UI 9 compatibility remains unverified.
+
+Only this audit log is changed by Run #47. No SM5713 source, charging policy,
+AFC/QC20 voltage/current setting, fuel-gauge calibration, DTB/DTBO, installer,
+or SELinux default is changed. No default branch, pull request, force push,
+device flash, or physical hardware modification is performed.
